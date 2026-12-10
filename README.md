@@ -123,9 +123,21 @@ Served under `/majia/api`:
     locale: zh            # zh | en; default: DSH_MAJIA_LOCALE, else $LANG
     stateFile: ~/.dsh/majia.json
     skillFreePath: true   # false disables the path-accepting skill tool
+
+    # Optional. Label sections contributed by plugins this build does not know.
+    sectionLabels:
+      "tool:my_plugin": "My plugin"
+
+    # Optional. Extra dynamic user-message kinds you want to be able to drop.
+    messageKinds:
+      - kind: my-plugin-context
+        source: dsh-my-plugin
+        desc: My plugin context
 ```
 
 State lives in `$DSH_HOME/majia.json` (older installs are read from `mode-panel.json` automatically). `locale` drives both the UI and the model-facing text.
+
+The built-in section labels and message-kind list cover DSH's own plugins only. Third-party plugins are labelled generically (`Built-in tool (name)` / `System / plugin`) until you add them above — that keeps the plugin free of assumptions about which extras you run.
 
 ## How it works
 

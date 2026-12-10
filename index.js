@@ -91,7 +91,6 @@ const SECTION_TOOL_ALIASES = {
   pty: ['terminal'],
   jobs: ['job'],
   goal: ['goal', 'exit_plan_mode'],
-  dshm: ['dshm'],
   schedule: ['schedule'],
   subagent: ['subagent', 'list_agents', 'interrupt_agent', 'send_message', 'wait_agent', 'list_subagent_models', 'team_task', 'workflow'],
   workflow: ['workflow'],
@@ -257,7 +256,7 @@ function visibleDefinitions(ctx, agent) {
   } catch { return [] }
 }
 
-const MESSAGE_KINDS = [
+const CORE_MESSAGE_KINDS = [
   { kind: 'agent-instructions', source: 'dsh-agent-instructions' },
   { kind: 'model-selection', source: 'dsh-agent' },
   { kind: 'time-context', source: 'dsh-time-context' },
@@ -267,14 +266,18 @@ const MESSAGE_KINDS = [
   { kind: 'repeat-tool-reminder', source: 'dsh-repeat-tool-reminder' },
   { kind: 'action-cards', source: 'dsh-action-cards' },
   { kind: 'session-reference', source: 'dsh-session-reference' },
-  { kind: 'memory-bodies', source: 'dsh-mnemon' },
-  { kind: 'plugin:dsh-vision-router', source: 'dsh-vision-router' },
 ]
 
+/** 生效的消息种类：核心默认 + config.messageKinds 扩展（第三方插件的 kind 由用户自己加）。 */
+let MESSAGE_KINDS = CORE_MESSAGE_KINDS
+
+/** 用户自定义的段标签（config.sectionLabels），优先于内置规则。 */
+let SECTION_LABELS = {}
+
 function sectionSource(name) {
+  if (SECTION_LABELS[name]) return SECTION_LABELS[name]
   const s = (key, vars) => t(`ui.section.${key}`, vars)
   if (name === 'tool:pty' || name === 'tool:pty-panel') return s('terminal')
-  if (name === 'tool:dshm') return s('memoryHints')
   if (name === 'tool:jobs') return s('jobs')
   if (name === 'tool:goal') return s('goal')
   if (name === 'tool:schedule') return s('schedule')
@@ -282,12 +285,8 @@ function sectionSource(name) {
   if (name === 'working-directory:current') return s('cwd')
   if (name === 'sandbox:policy') return s('sandbox')
   if (name === 'approval:policy') return s('approval')
-  if (name === 'memory' || name === 'user-settings') return s('memorySettings')
   if (name.startsWith('subagent:')) return s('subagent')
   if (name.startsWith('tool:')) return s('builtinTool', { name: name.slice(5) })
-  if (name.startsWith('mnemon:')) return s('memoryPlugin')
-  if (name.startsWith('fast-mode:')) return s('fastMode')
-  if (name.startsWith('free-search:')) return s('freeSearch')
   if (name.startsWith('deployment:')) return s('persona')
   if (name.startsWith('ui:')) return s('uiRules')
   if (name.startsWith('app:')) return s('appEnv')
@@ -408,7 +407,7 @@ async function inventory(ctx) {
   return {
     tools: cache.tools,
     sections: cache.sections,
-    messageKinds: MESSAGE_KINDS.map(item => ({ ...item, desc: t(`ui.kind.${item.kind}`) })),
+    messageKinds: MESSAGE_KINDS.map(item => ({ ...item, desc: item.desc ?? t(`ui.kind.${item.kind}`) })),
     models: cache.models,
     skills: cache.skills,
     scoped: liveAgents(ctx).length > 0,
@@ -766,6 +765,9 @@ async function readSkillFile(ctx, target, exec) {
 export async function apply(ctx, config = {}) {
   locale = resolveLocale(config)
   t = makeT(locale)
+  const extraKinds = Array.isArray(config.messageKinds) ? config.messageKinds.filter(k => k?.kind) : []
+  MESSAGE_KINDS = extraKinds.length > 0 ? [...CORE_MESSAGE_KINDS, ...extraKinds] : CORE_MESSAGE_KINDS
+  SECTION_LABELS = config.sectionLabels && typeof config.sectionLabels === 'object' ? config.sectionLabels : {}
   const home = process.env.DSH_HOME ?? join(process.env.HOME ?? '/tmp', '.dsh')
   stateFile = config.stateFile || join(home, 'majia.json')
   ready = loadState()

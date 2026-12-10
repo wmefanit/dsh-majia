@@ -123,9 +123,21 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
     locale: zh            # zh | en；默认取 DSH_MAJIA_LOCALE，其次 $LANG
     stateFile: ~/.dsh/majia.json
     skillFreePath: true   # false 关闭 skill 工具的路径支持
+
+    # 可选：给本插件不认识的插件段加标签
+    sectionLabels:
+      "tool:my_plugin": "我的插件"
+
+    # 可选：额外的动态用户消息种类，加进来才能勾选丢弃
+    messageKinds:
+      - kind: my-plugin-context
+        source: dsh-my-plugin
+        desc: 我的插件上下文
 ```
 
 状态存在 `$DSH_HOME/majia.json`（老安装会自动读 `mode-panel.json`）。`locale` 同时决定界面和模型侧文案。
+
+内置的段标签与消息种类只覆盖 DSH 自带插件。第三方插件的段会显示成通用标签（`内置工具 (名字)` / `系统/插件`），在上面补一条就有名字了——这样插件本身不必假设你装了哪些扩展。
 
 ### 实现方式
 

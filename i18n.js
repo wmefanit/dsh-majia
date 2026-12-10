@@ -14,7 +14,6 @@ const zh = {
   ui: {
     section: {
       terminal: '终端工具 (dsh-tool-terminal)',
-      memoryHints: '记忆提示 (dsh-mnemon)',
       jobs: '后台任务 (dsh-tool-terminal)',
       goal: '目标管理 (dsh-tool-goal)',
       schedule: '定时任务 (dsh-schedule)',
@@ -22,12 +21,8 @@ const zh = {
       cwd: '工作目录 (dsh-working-directory)',
       sandbox: '沙箱策略 (dsh-sandbox-policy)',
       approval: '审批策略 (dsh-user-approval)',
-      memorySettings: '记忆/设置 (dsh-mneme)',
       subagent: '子代理上下文 (dsh-subagent)',
       builtinTool: '内置工具 ({name})',
-      memoryPlugin: '记忆插件 (dsh-mnemon)',
-      fastMode: '极速模式 (dsh-fast-mode)',
-      freeSearch: '联网搜索 (dsh-free-search)',
       persona: '部署人格',
       uiRules: '界面/交付规范',
       appEnv: '应用环境说明',
@@ -47,8 +42,6 @@ const zh = {
       'repeat-tool-reminder': '重复调工具提醒',
       'action-cards': '交互卡片说明',
       'session-reference': '会话引用上下文',
-      'memory-bodies': '记忆插件召回正文',
-      'plugin:dsh-vision-router': '视觉路由提示',
     },
     error: {
       noSuchMode: '没有这个马甲：{id}',
@@ -135,7 +128,6 @@ const en = {
   ui: {
     section: {
       terminal: 'Terminal (dsh-tool-terminal)',
-      memoryHints: 'Memory hints (dsh-mnemon)',
       jobs: 'Background jobs (dsh-tool-terminal)',
       goal: 'Goals (dsh-tool-goal)',
       schedule: 'Scheduling (dsh-schedule)',
@@ -143,12 +135,8 @@ const en = {
       cwd: 'Working directory (dsh-working-directory)',
       sandbox: 'Sandbox policy (dsh-sandbox-policy)',
       approval: 'Approval policy (dsh-user-approval)',
-      memorySettings: 'Memory & settings (dsh-mneme)',
       subagent: 'Subagent context (dsh-subagent)',
       builtinTool: 'Built-in tool ({name})',
-      memoryPlugin: 'Memory plugin (dsh-mnemon)',
-      fastMode: 'Fast mode (dsh-fast-mode)',
-      freeSearch: 'Web search (dsh-free-search)',
       persona: 'Deployment persona',
       uiRules: 'UI & deliverable rules',
       appEnv: 'App environment',
@@ -168,8 +156,6 @@ const en = {
       'repeat-tool-reminder': 'Repeated tool call reminder',
       'action-cards': 'Action card guidance',
       'session-reference': 'Session reference context',
-      'memory-bodies': 'Recalled memory bodies',
-      'plugin:dsh-vision-router': 'Vision routing hint',
     },
     error: {
       noSuchMode: 'No such majia: {id}',
