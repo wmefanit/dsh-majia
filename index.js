@@ -183,17 +183,17 @@ function pruneMode(mode, audit) {
   if (audit.model) mode.model = { provider: '', model: '' }
 }
 
-/** 技能目录：整条消息删掉，或只留白名单里的条目。 */
+/** 技能目录：完全隐藏就整条消息删掉；白名单则只留名单里的条目。返回 null 表示丢弃。 */
 function trimCatalog(message, mode) {
   if (!message?.source || message.source.kind !== 'skill-catalog') return message
   const rule = mode.skills?.catalog ?? 'all'
   if (rule === 'all') return message
+  if (rule === 'off') return null
   if (!Array.isArray(message.content)) return message
   const content = message.content.map(part => {
     if (part?.type !== 'text' || typeof part.text !== 'string') return part
     const block = /<available_skills>([\s\S]*?)<\/available_skills>/.exec(part.text)
     if (!block) return part
-    if (rule === 'off') return { ...part, text: t('msg.skillsOff') }
     const allow = new Set(mode.skills?.allow ?? [])
     const kept = block[1].split('\n').filter(line => {
       const hit = /^- `([^`]+)`/.exec(line)
@@ -469,7 +469,7 @@ async function syncPrompt(ctx, agent) {
     for (const name of autoDropForMode(mode, toolNames, sectionNames)) drop.add(name)
   } catch { /* 拿不到清单就只按手动勾的来 */ }
   for (const name of drop) {
-    if (name === 'skills:catalog') continue
+    if (name === 'skills:catalog' || name === 'mode:panel-outline') continue
     add(name, '', 0)
   }
   // 收起的 user 运行时上下文：同作用域空文本遮蔽。
@@ -795,6 +795,8 @@ export async function apply(ctx, config = {}) {
   })
 
   // 用户消息注入拦截：技能目录裁剪 + 按 source.kind 屏蔽动态用户消息。
+  // prepend: 必须排到最外层。其他插件（如 dsh-tool-skill）是在 next() 返回之后才把
+  // 自己的消息追加进去的；如果马甲在内层，它修剪时那条消息还没出现，剪了等于没剪。
   ctx.on('agent/pre-step', async (payload, next) => {
     ensureResolveFilter(ctx)
     const decision = await next()
@@ -806,9 +808,9 @@ export async function apply(ctx, config = {}) {
     if (decision?.kind === 'reject' || !Array.isArray(decision?.messages)) return decision
     let messages = decision.messages
     if (dropKinds.size > 0) messages = messages.filter(m => !dropKinds.has(m?.source?.kind))
-    if (trimSkills) messages = messages.map(m => trimCatalog(m, mode))
+    if (trimSkills) messages = messages.map(m => trimCatalog(m, mode)).filter(Boolean)
     return { ...decision, messages }
-  })
+  }, { prepend: true })
 
   // 工具树变了就丢掉工具/段落缓存；后台预热一次，界面首开不等。
   ctx.on('tools/change', () => {
