@@ -17,13 +17,7 @@ export const inject = ['tools', 'systemPrompt', 'webServer']
 let t = makeT(resolveLocale())
 let locale = resolveLocale()
 
-/**
- * 入口工具永远常驻，不受任何马甲的档位影响：
- *   switch_mode —— 模型把自己切进一个收得很紧的马甲后，还得能自己切回来；
- *   capability  —— 收起档全靠它调用，它自己被收起来，三档就成了单向门。
- * context_report 只是量账本，没有这个必要，按普通工具走档位。
- */
-const ENTRY_TOOLS = new Set(['switch_mode', 'capability'])
+
 const PATCH_MARK = Symbol.for('dsh-majia.patched')
 
 /** 马甲定义与当前会话的选择。都是派生缓存，真源在 stateFile。 */
@@ -64,7 +58,6 @@ function modeById(id) {
 
 /** 工具在这个马甲下是常驻、大纲还是收起。 */
 function tierOfMode(mode, toolName) {
-  if (ENTRY_TOOLS.has(toolName)) return 'resident'
   if (!mode) return 'resident'
   const tools = mode.tools ?? {}
   const explicit = tools.tiers?.[toolName]
@@ -161,7 +154,11 @@ function auditMode(mode, inv) {
   const staleModel = modelKey && models.size > 0 && !models.has(modelKey) ? modelKey : ''
   const total = staleTools.length + staleSections.length + staleContexts.length
     + staleSkills.length + staleMessages.length + (staleModel ? 1 : 0)
-  return { tools: staleTools, sections: staleSections, contexts: staleContexts, skills: staleSkills, messages: staleMessages, model: staleModel, total }
+  // capability 不常驻 → 所有非常驻工具都调不到。这不是失效配置，是提醒，不计入 total、不会被 prune 删掉。
+  const unreachable = complete && tierOfMode(mode, 'capability') !== 'resident'
+    ? uniq([...tools].filter(name => name !== 'capability' && tierOfMode(mode, name) !== 'resident'))
+    : []
+  return { tools: staleTools, sections: staleSections, contexts: staleContexts, skills: staleSkills, messages: staleMessages, model: staleModel, total, unreachable }
 }
 
 /** 按审计结果把失效项从马甲定义里删掉。 */
@@ -311,7 +308,6 @@ function listTools(ctx) {
         name: def.name,
         description: String(def.description ?? '').slice(0, 160),
         chars: JSON.stringify({ description: def.description, parameters: def.parameters }).length,
-        entry: ENTRY_TOOLS.has(def.name),
       })
     }
   }
@@ -383,7 +379,6 @@ const READONLY_TOOL = /^(read|glob|grep|read_image|working_directory|web_search|
 function starterPresets(tools) {
   const dev = {}, chat = {}, review = {}
   for (const tool of tools) {
-    if (tool.entry) continue
     const name = tool.name
     dev[name] = CORE_TOOL.test(name) ? 'resident' : 'outline'
     review[name] = READONLY_TOOL.test(name) ? 'resident' : 'hidden'
@@ -514,6 +509,8 @@ async function switchMode(ctx, sessionId, modeId) {
 }
 
 function outlineText(ctx, agent) {
+  // capability 自己都被收起来了，大纲里列的工具一个也调不到，不如不给。
+  if (tierOf(agent, 'capability') !== 'resident') return ''
   const lines = []
   try {
     for (const def of visibleDefinitions(ctx, agent)) {
@@ -961,37 +958,6 @@ export async function apply(ctx, config = {}) {
       })
       const text = [...parts, ...blocked].join('\n\n')
       return { text: text || t('msg.callEmpty') }
-    },
-  })
-
-  ctx.tools.register({
-    name: 'context_report',
-    description: t('tool.contextReport.description'),
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
-    output: {
-      schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' }, total: { type: 'number' } } },
-      render: (_args, value) => [{ type: 'text', text: value?.text ?? '' }],
-    },
-    async execute(_args, exec) {
-      await ready
-      const agent = exec?.agent
-      let prompt = { sections: [], contexts: [] }
-      try {
-        prompt = await ctx.systemPrompt.assemble({ scope: agent })
-      } catch { /* 组装失败就给空账 */ }
-      const rows = new Map()
-      const bump = (key, chars) => rows.set(key, (rows.get(key) ?? 0) + chars)
-      for (const part of prompt.sections ?? []) bump(part.name, (part.text ?? '').length)
-      for (const part of prompt.contexts ?? []) bump(part.name, (part.text ?? '').length)
-      const total = [...rows.values()].reduce((sum, n) => sum + n, 0) || 1
-      const mode = modeOf(agent)
-      const lines = [
-        t('msg.reportMode', { mode: mode ? (mode.name || mode.id) : t('ui.notSet') }),
-        t('msg.reportTotal', { total }),
-        ...[...rows.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20)
-          .map(([key, chars]) => `  ${key.padEnd(24)} ${String(chars).padStart(6)}  ${(chars / total * 100).toFixed(1)}%`),
-      ]
-      return { text: lines.join('\n'), total }
     },
   })
 

@@ -82,10 +82,6 @@ const zh = {
       cardDescribe: '查看 {names} 的参数',
       cardCall: '调用 {names}',
     },
-    contextReport: {
-      description: '按来源统计当前上下文占用。',
-      card: '统计上下文占用',
-    },
     skill: {
       name: '技能名（会话技能目录里的 kebab-case 名字），或 SKILL.md 的路径：绝对路径、~/ 路径，或相对工作目录的路径。给路径时直接读该文件。',
       hint: '也可以直接给 SKILL.md 的路径（绝对路径、~/ 或相对工作目录），此时读取该文件。',
@@ -195,10 +191,6 @@ const en = {
       cardList: 'list is disabled',
       cardDescribe: 'Inspect {names}',
       cardCall: 'Call {names}',
-    },
-    contextReport: {
-      description: 'Report context usage grouped by source.',
-      card: 'Measure context usage',
     },
     skill: {
       name: 'Skill name (kebab-case, from the session skill catalog), or a path to a SKILL.md: absolute, ~/, or relative to the working directory. A path is read directly.',

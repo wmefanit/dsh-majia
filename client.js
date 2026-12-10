@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
         setDefault: '设为默认', unsetDefault: '取消默认', defaultBadge: '默认',
         copyDone: '已复制为新马甲', defaultDone: '已设为默认（新会话自动穿上）',
         staleTitle: '失效配置（引用的东西已不存在）', prune: '清理失效配置', pruneDone: '已清理失效配置',
+        unreachable: 'capability 没常驻，以下工具收起来后调不到', fixCap: '把 capability 设为常驻',
         staleTools: '工具', staleSections: '提示段', staleContexts: '上下文', staleSkills: '技能', staleMessages: '消息种类', staleModel: '模型',
         name: '名称', namePh: '例如：精简编码 / 纯聊', persona: '人格',
         personaHint: '留空沿用部署人格', model: '模型', modelDef: '沿用会话默认',
@@ -30,7 +31,7 @@ window.__ModuleLoader__.load({
         secSys: 'System', secCtx: 'User上下文',
         messages: '动态用户消息', messagesHint: '运行中按条件塞进对话的 user 角色消息（无静态正文可预览），勾掉则在 pre-step 拦截丢弃',
         viewText: '内容', hideText: '收起', emptyText: '（当前为空）',
-        resident: '常驻', outline: '大纲', hidden: '收起', entry: '入口',
+        resident: '常驻', outline: '大纲', hidden: '收起',
         empty: '还没有马甲。点下面按钮导入 3 套常用模板，或打开配置面板自定义。',
         filter: '搜工具名或说明…', loading: '加载中…', pick: '左边选一个马甲，或先导入模板',
         bulkAll: '全部常驻', bulkCore: '常用常驻', bulkOutline: '全部大纲', bulkHide: '全部收起',
@@ -39,7 +40,7 @@ window.__ModuleLoader__.load({
         saved_pct: '省', noMatch: '没有匹配的工具',
         needSession: '当前没有打开的会话，列表里缺文件/终端这类基础工具。打开任意会话后回来刷新。',
         cardList: 'list 已停用', cardDescribe: '查看 {names} 的参数', cardCall: '调用 {names}',
-        cardSwitch: '切到 {mode}', cardQuery: '查询当前马甲', cardReport: '统计上下文占用',
+        cardSwitch: '切到 {mode}', cardQuery: '查询当前马甲',
         statePreparing: '准备中…', stateRunning: '运行中', stateFailed: '失败', stateDone: '完成',
         listJoin: '、',
       },
@@ -50,6 +51,7 @@ window.__ModuleLoader__.load({
         setDefault: 'Set as default', unsetDefault: 'Unset default', defaultBadge: 'default',
         copyDone: 'Duplicated as a new majia', defaultDone: 'Default for new sessions',
         staleTitle: 'Stale config (references things that no longer exist)', prune: 'Prune stale config', pruneDone: 'Stale config pruned',
+        unreachable: 'capability is not resident, so these withheld tools cannot be called', fixCap: 'Make capability resident',
         staleTools: 'tools', staleSections: 'sections', staleContexts: 'contexts', staleSkills: 'skills', staleMessages: 'message kinds', staleModel: 'model',
         name: 'Name', namePh: 'e.g. Lean Dev / Chat', persona: 'Persona',
         personaHint: 'Empty keeps deployment persona', model: 'Model', modelDef: 'Session default',
@@ -63,7 +65,7 @@ window.__ModuleLoader__.load({
         secSys: 'System', secCtx: 'User context',
         messages: 'Dynamic user msgs', messagesHint: 'Runtime user-role injections (no static preview); ticked kinds are dropped in pre-step',
         viewText: 'Text', hideText: 'Hide', emptyText: '(empty)',
-        resident: 'Resident', outline: 'Outline', hidden: 'Hidden', entry: 'entry',
+        resident: 'Resident', outline: 'Outline', hidden: 'Hidden',
         empty: 'No majia yet. Load the 3 starter presets below, or open the editor.',
         filter: 'Search tools or descriptions…', loading: 'Loading…', pick: 'Pick a majia or load presets',
         bulkAll: 'All resident', bulkCore: 'Core resident', bulkOutline: 'All outline', bulkHide: 'All hidden',
@@ -72,7 +74,7 @@ window.__ModuleLoader__.load({
         saved_pct: 'saved', noMatch: 'No matching tools',
         needSession: 'No open session, so file/shell tools are missing from this list. Open a session and refresh.',
         cardList: 'list is disabled', cardDescribe: 'Inspect {names}', cardCall: 'Call {names}',
-        cardSwitch: 'Switch to {mode}', cardQuery: 'Query current majia', cardReport: 'Measure context usage',
+        cardSwitch: 'Switch to {mode}', cardQuery: 'Query current majia',
         statePreparing: 'preparing…', stateRunning: 'running', stateFailed: 'failed', stateDone: 'done',
         listJoin: ', ',
       },
@@ -118,7 +120,6 @@ window.__ModuleLoader__.load({
     }
 
     function tierOfTool(mode, tool) {
-      if (tool.entry) return 'resident'
       return mode.tools?.tiers?.[tool.name] ?? mode.tools?.default ?? 'resident'
     }
 
@@ -378,17 +379,16 @@ window.__ModuleLoader__.load({
       const { tool, tier, onSet, t } = props
       return h('div', { style: { flex: '0 0 auto', display: 'flex', gap: 3 } },
         TIERS.map(value => h('button', {
-          key: value, type: 'button', disabled: tool.entry,
+          key: value, type: 'button',
           onClick: () => onSet(tool.name, value),
           style: {
             width: 40, padding: '2px 0', borderRadius: 6, font: 'inherit', fontSize: 11,
             whiteSpace: 'nowrap', flexShrink: 0, textAlign: 'center',
-            cursor: tool.entry ? 'default' : 'pointer',
+            cursor: 'pointer',
             border: `1px solid ${tier === value ? tok.accent : tok.border}`,
             background: tier === value ? tok.accentBg : 'transparent',
-            color: tool.entry ? tok.mute : tok.text,
+            color: tok.text,
             fontWeight: tier === value ? 600 : 400,
-            opacity: tool.entry && value !== 'resident' ? .35 : 1,
           },
         }, t[value])))
     }
@@ -406,7 +406,7 @@ window.__ModuleLoader__.load({
         style: {
           flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           fontFamily: 'ui-monospace, monospace', fontSize: 12,
-          color: tool.entry ? tok.dim : tok.text,
+          color: tok.text,
         },
       }, tool.name),
       h('span', {
@@ -458,12 +458,12 @@ window.__ModuleLoader__.load({
       const setTier = (name, tier) => patch({ tools: { ...mode.tools, tiers: { ...tiers, [name]: tier } } })
       const setBulk = (resolver, defTier) => {
         const next = {}
-        for (const tool of tools) if (!tool.entry) next[tool.name] = resolver(tool.name)
+        for (const tool of tools) next[tool.name] = resolver(tool.name)
         patch({ tools: { ...mode.tools, tiers: next, default: defTier } })
       }
       const setGroup = (list, tier) => {
         const next = { ...tiers }
-        for (const tool of list) if (!tool.entry) next[tool.name] = tier
+        for (const tool of list) next[tool.name] = tier
         patch({ tools: { ...mode.tools, tiers: next } })
       }
 
@@ -871,6 +871,19 @@ window.__ModuleLoader__.load({
           title: state.scoped === false ? t.needSession : '',
           style: { ...pill(false), opacity: state.scoped === false ? .5 : 1 },
         }, t.prune)),
+        (audit?.unreachable?.length ?? 0) > 0 && h('div', {
+          style: {
+            display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+            padding: '8px 10px', borderRadius: 8, fontSize: 12, lineHeight: 1.6,
+            border: `1px solid ${tok.border}`, background: tok.bg2, color: tok.text,
+          },
+        },
+        h('span', { style: { flex: 1, minWidth: 0 } },
+          `⚠ ${t.unreachable}（${audit.unreachable.length}）：${audit.unreachable.slice(0, 8).join(', ')}${audit.unreachable.length > 8 ? ' …' : ''}`),
+        h('button', {
+          type: 'button', onClick: () => patch({ tools: { ...mode.tools, tiers: { ...(mode.tools?.tiers ?? {}), capability: 'resident' } } }),
+          style: { ...pill(false) },
+        }, t.fixCap)),
         !mode && h('div', { style: { color: tok.dim, paddingTop: 8 } }, t.pick),
         mode && h(Editor, {
           mode, patch, t, tools,
@@ -943,8 +956,6 @@ window.__ModuleLoader__.load({
       } else if (toolName === 'switch_mode') {
         const mode = parsed && typeof parsed.mode === 'string' ? parsed.mode : ''
         label = mode ? fmt(STR[useLang()].cardSwitch, { mode }) : STR[useLang()].cardQuery
-      } else {
-        label = STR[useLang()].cardReport
       }
 
       const settled = phase === 'result'
@@ -1067,8 +1078,8 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'majia', order: 16, label: () => STR[useLang()].title,
         }, SettingsLauncher))
-        // 自己渲染三个入口工具的调用行，避免默认行只显示「capability · call」。
-        for (const key of ['capability', 'switch_mode', 'context_report']) {
+        // 自己渲染入口工具的调用行，避免默认行只显示「capability · call」。
+        for (const key of ['capability', 'switch_mode']) {
           ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
             name: 'tool.call.toolview', key,
           }, ModeToolRow))
