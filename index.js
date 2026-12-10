@@ -522,8 +522,9 @@ function outlineText(ctx, agent) {
       const hint = brief.length > 60 ? `${brief.slice(0, 60)}…` : brief
       lines.push(hint ? t('msg.outlineLine', { name: def.name, hint }) : t('msg.outlineLineBare', { name: def.name }))
     }
-  } catch { /* 无工具就空大纲 */ }
-  if (lines.length === 0) return ''
+  } catch { /* 拿不到清单就只给说明 */ }
+  // 说明块永远给：模型得知道有「收起来的能力」这回事、怎么用 capability 找。
+  // 没有大纲档工具时列表为空，但用法说明还在。
   return [
     t('msg.outlineHeader'),
     t('msg.outlineIntro'),

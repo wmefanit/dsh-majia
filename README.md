@@ -84,6 +84,10 @@ Requires DSH `0.2.2-rc.5` or newer and Node `>= 24.9`.
 
 Non-resident tools cost nothing in the schema but still execute through the real pipeline — sandbox, approval and guards are unchanged.
 
+The `## On-demand capabilities` prompt section is always injected. It carries the `capability` usage instructions plus one line per `outline` tool, so the model always knows withheld capabilities exist and how to reach them — even in a majia whose withheld tools are all `hidden` and the list is empty. That block costs about 70 tokens per request; the per-tool lines are what scale.
+
+`hidden` tools are never listed. The model can only call one if it already knows the name — that is the difference between the two tiers.
+
 ### The two tools the plugin adds
 
 | Tool | What it does | Tier |
