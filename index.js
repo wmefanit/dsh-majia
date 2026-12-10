@@ -1065,7 +1065,7 @@ export async function apply(ctx, config = {}) {
               preview: (part.text ?? '').slice(0, 40),
             }))
           } catch { /* 组装失败就只给工具 */ }
-          send(200, { ok: true, mode: state.active[session] ?? '', tools, sections })
+          send(200, { ok: true, mode: effectiveModeId(session), tools, sections })
           return
         }
         // 诊断：按模型的方式调一个工具，验证「按需加载」链路（注册表路径）。tool 默认 capability。
