@@ -17,8 +17,13 @@ export const inject = ['tools', 'systemPrompt', 'webServer']
 let t = makeT(resolveLocale())
 let locale = resolveLocale()
 
-/** 入口工具永远常驻，否则切错了就回不来。 */
-const ENTRY_TOOLS = new Set(['switch_mode', 'capability', 'context_report'])
+/**
+ * 入口工具永远常驻，不受任何马甲的档位影响：
+ *   switch_mode —— 模型把自己切进一个收得很紧的马甲后，还得能自己切回来；
+ *   capability  —— 收起档全靠它调用，它自己被收起来，三档就成了单向门。
+ * context_report 只是量账本，没有这个必要，按普通工具走档位。
+ */
+const ENTRY_TOOLS = new Set(['switch_mode', 'capability'])
 const PATCH_MARK = Symbol.for('dsh-majia.patched')
 
 /** 马甲定义与当前会话的选择。都是派生缓存，真源在 stateFile。 */

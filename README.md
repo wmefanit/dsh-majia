@@ -36,7 +36,7 @@ What that buys:
 - Skill-catalog control: send all / hide entirely (saves tokens) / allowlist.
 
 **Management**
-- Switch from the composer chip or from the model (`switch_mode` tool).
+- Switch from the composer chip, or let the model do it with `switch_mode` (see [the three tools the plugin adds](#the-three-tools-the-plugin-adds)).
 - One-click starter presets generated from your real tool table.
 - Duplicate any majia as a template.
 - Default majia for sessions that never chose one.
@@ -84,7 +84,15 @@ Requires DSH `0.2.2-rc.5` or newer and Node `>= 24.9`.
 
 Non-resident tools cost nothing in the schema but still execute through the real pipeline — sandbox, approval and guards are unchanged.
 
-`switch_mode`, `capability` and `context_report` are always resident, so a bad switch is always recoverable.
+### The three tools the plugin adds
+
+| Tool | What it does | Resident? |
+|---|---|---|
+| `switch_mode` | Lets the model switch this session's majia itself. Called with no arguments it just reports the current majia and the list of available ones. | **always** |
+| `capability` | The way out of the `outline` / `hidden` tiers: `describe` returns a withheld tool's full description and schema, `call` runs it. | **always** |
+| `context_report` | Prints context usage grouped by prompt-section source — name, characters, share of the total, top 20. | no — an ordinary tool, follows the majia's tiers |
+
+The first two are forced resident because they are the only way back out. If a majia could hide `switch_mode`, the model could put itself in a tight majia and never get out; if it could hide `capability`, the withheld tiers would be a one-way door. `context_report` has no such role — it only measures, the editor already shows the same numbers, so it is tiered like any other tool and costs nothing when withheld.
 
 ### Calling withheld tools
 
