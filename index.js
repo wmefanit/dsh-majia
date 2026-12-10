@@ -17,7 +17,12 @@ export const inject = ['tools', 'systemPrompt', 'webServer']
 let t = makeT(resolveLocale())
 let locale = resolveLocale()
 
-
+/**
+ * capability 永远常驻，任何马甲都收不起来。
+ * 它是「大纲」「收起」两档的调用通路：把它收起来，这两档的工具就全废了，
+ * 三档机制本身就不成立了。switch_mode 不在此列——切不切马甲由马甲自己决定。
+ */
+const ENTRY_TOOLS = new Set(['capability'])
 const PATCH_MARK = Symbol.for('dsh-majia.patched')
 
 /** 马甲定义与当前会话的选择。都是派生缓存，真源在 stateFile。 */
@@ -58,6 +63,7 @@ function modeById(id) {
 
 /** 工具在这个马甲下是常驻、大纲还是收起。 */
 function tierOfMode(mode, toolName) {
+  if (ENTRY_TOOLS.has(toolName)) return 'resident'
   if (!mode) return 'resident'
   const tools = mode.tools ?? {}
   const explicit = tools.tiers?.[toolName]
@@ -154,11 +160,7 @@ function auditMode(mode, inv) {
   const staleModel = modelKey && models.size > 0 && !models.has(modelKey) ? modelKey : ''
   const total = staleTools.length + staleSections.length + staleContexts.length
     + staleSkills.length + staleMessages.length + (staleModel ? 1 : 0)
-  // capability 不常驻 → 所有非常驻工具都调不到。这不是失效配置，是提醒，不计入 total、不会被 prune 删掉。
-  const unreachable = complete && tierOfMode(mode, 'capability') !== 'resident'
-    ? uniq([...tools].filter(name => name !== 'capability' && tierOfMode(mode, name) !== 'resident'))
-    : []
-  return { tools: staleTools, sections: staleSections, contexts: staleContexts, skills: staleSkills, messages: staleMessages, model: staleModel, total, unreachable }
+  return { tools: staleTools, sections: staleSections, contexts: staleContexts, skills: staleSkills, messages: staleMessages, model: staleModel, total }
 }
 
 /** 按审计结果把失效项从马甲定义里删掉。 */
@@ -308,6 +310,7 @@ function listTools(ctx) {
         name: def.name,
         description: String(def.description ?? '').slice(0, 160),
         chars: JSON.stringify({ description: def.description, parameters: def.parameters }).length,
+        entry: ENTRY_TOOLS.has(def.name),
       })
     }
   }
@@ -379,6 +382,7 @@ const READONLY_TOOL = /^(read|glob|grep|read_image|working_directory|web_search|
 function starterPresets(tools) {
   const dev = {}, chat = {}, review = {}
   for (const tool of tools) {
+    if (tool.entry) continue
     const name = tool.name
     dev[name] = CORE_TOOL.test(name) ? 'resident' : 'outline'
     review[name] = READONLY_TOOL.test(name) ? 'resident' : 'hidden'
@@ -509,8 +513,6 @@ async function switchMode(ctx, sessionId, modeId) {
 }
 
 function outlineText(ctx, agent) {
-  // capability 自己都被收起来了，大纲里列的工具一个也调不到，不如不给。
-  if (tierOf(agent, 'capability') !== 'resident') return ''
   const lines = []
   try {
     for (const def of visibleDefinitions(ctx, agent)) {

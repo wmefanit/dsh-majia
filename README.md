@@ -86,16 +86,14 @@ Non-resident tools cost nothing in the schema but still execute through the real
 
 ### The two tools the plugin adds
 
-| Tool | What it does |
-|---|---|
-| `switch_mode` | Lets the model switch this session's majia itself. Called with no arguments it just reports the current majia and the list of available ones. |
-| `capability` | The way into the `outline` / `hidden` tiers: `describe` returns a withheld tool's full description and schema, `call` runs it. |
+| Tool | What it does | Tier |
+|---|---|---|
+| `capability` | The way into the `outline` / `hidden` tiers: `describe` returns a withheld tool's full description and schema, `call` runs it. | **always resident** |
+| `switch_mode` | Lets the model switch this session's majia itself. Called with no arguments it just reports the current majia and the list of available ones. | the majia decides |
 
-Neither is special-cased — they follow the majia's tiers like every other tool. That has one consequence worth knowing:
+`capability` is the mechanism the two withheld tiers run on, so no majia can withhold it — if it could, every `outline` / `hidden` tool in that majia would be unreachable and the tiers would mean nothing. Its tier buttons are locked in the editor.
 
-**If a majia withholds `capability`, every tool it withholds becomes unreachable.** The plugin does not advertise tools the model cannot call: the outline section is dropped entirely, so nothing in the prompt claims they are available. The audit then reports how many tools are stranded, with a one-click *make capability resident* button.
-
-Set `capability` to `resident` in any majia that uses the `outline` / `hidden` tiers; leave it withheld when the majia is meant to be a hard floor with no way out.
+`switch_mode` is an ordinary tool. A majia that withholds it simply means the model cannot change its own majia; you still can, from the composer chip.
 
 ### Calling withheld tools
 
