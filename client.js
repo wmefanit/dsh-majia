@@ -1,0 +1,1079 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-majia',
+  factory(require) {
+    const React = require('react')
+    const ReactDOM = (() => { try { return require('react-dom') } catch { return null } })()
+    const h = React.createElement
+    const API = '/majia/api'
+    const CHANGE_EVENT = 'majia:changed'
+    const OPEN_EVENT = 'majia:open'
+    const TIERS = ['resident', 'outline', 'hidden']
+
+    const STR = {
+      zh: {
+        mode: '马甲', def: '默认', defDesc: '完整工具与部署人格', title: '马甲配置', add: '新建马甲',
+        presets: '导入推荐模板', presetsDone: '已导入模板，点保存生效',
+        copy: '复制', del: '删除', save: '保存', saved: '已保存', dirty: '有未保存的修改',
+        setDefault: '设为默认', unsetDefault: '取消默认', defaultBadge: '默认',
+        copyDone: '已复制为新马甲', defaultDone: '已设为默认（新会话自动穿上）',
+        staleTitle: '失效配置（引用的东西已不存在）', prune: '清理失效配置', pruneDone: '已清理失效配置',
+        staleTools: '工具', staleSections: '提示段', staleContexts: '上下文', staleSkills: '技能', staleMessages: '消息种类', staleModel: '模型',
+        name: '名称', namePh: '例如：精简编码 / 纯聊', persona: '人格',
+        personaHint: '留空沿用部署人格', model: '模型', modelDef: '沿用会话默认',
+        modelCustom: '自定义', skills: '技能目录',
+        skillsHint: '控制每轮是否把已安装技能的目录（<available_skills>）发给模型；模型据此知道有哪些技能可按需加载',
+        all: '全部', skillAll: '全部发送', skillOff: '完全隐藏（省 token）', skillOnly: '仅限指定（白名单）',
+        tools: '工具', toolsHint: '常驻＝直接给模型；大纲＝只留一行说明，需要时用 capability 调；收起＝完全隐藏',
+        sections: '提示段', sectionsHint: '包含 System 提示段与 User 运行时上下文，按占用排序；勾掉的不会发给模型，点右侧看正文',
+        autoTools: '相关工具全部不常驻时，自动隐藏它的提示段',
+        autoBadge: '自动',
+        secSys: 'System', secCtx: 'User上下文',
+        messages: '动态用户消息', messagesHint: '运行中按条件塞进对话的 user 角色消息（无静态正文可预览），勾掉则在 pre-step 拦截丢弃',
+        viewText: '内容', hideText: '收起', emptyText: '（当前为空）',
+        resident: '常驻', outline: '大纲', hidden: '收起', entry: '入口',
+        empty: '还没有马甲。点下面按钮导入 3 套常用模板，或打开配置面板自定义。',
+        filter: '搜工具名或说明…', loading: '加载中…', pick: '左边选一个马甲，或先导入模板',
+        bulkAll: '全部常驻', bulkCore: '常用常驻', bulkOutline: '全部大纲', bulkHide: '全部收起',
+        skillPh: '额外技能名，逗号分隔', openPanel: '打开配置面板（全屏视图）',
+        settingsDesc: '马甲编辑器已移到宽屏独立面板，避免在设置弹窗里挤成一团。',
+        saved_pct: '省', noMatch: '没有匹配的工具',
+        needSession: '当前没有打开的会话，列表里缺文件/终端这类基础工具。打开任意会话后回来刷新。',
+        cardList: 'list 已停用', cardDescribe: '查看 {names} 的参数', cardCall: '调用 {names}',
+        cardSwitch: '切到 {mode}', cardQuery: '查询当前马甲', cardReport: '统计上下文占用',
+        statePreparing: '准备中…', stateRunning: '运行中', stateFailed: '失败', stateDone: '完成',
+        listJoin: '、',
+      },
+      en: {
+        mode: 'Majia', def: 'Default', defDesc: 'Full tools & deployment persona', title: 'Majia', add: 'New majia',
+        presets: 'Load starter presets', presetsDone: 'Presets loaded — hit Save',
+        copy: 'Duplicate', del: 'Delete', save: 'Save', saved: 'Saved', dirty: 'Unsaved changes',
+        setDefault: 'Set as default', unsetDefault: 'Unset default', defaultBadge: 'default',
+        copyDone: 'Duplicated as a new majia', defaultDone: 'Default for new sessions',
+        staleTitle: 'Stale config (references things that no longer exist)', prune: 'Prune stale config', pruneDone: 'Stale config pruned',
+        staleTools: 'tools', staleSections: 'sections', staleContexts: 'contexts', staleSkills: 'skills', staleMessages: 'message kinds', staleModel: 'model',
+        name: 'Name', namePh: 'e.g. Lean Dev / Chat', persona: 'Persona',
+        personaHint: 'Empty keeps deployment persona', model: 'Model', modelDef: 'Session default',
+        modelCustom: 'Custom', skills: 'Skill catalog',
+        skillsHint: 'Controls whether the installed skill index (<available_skills>) is sent to the model each turn',
+        all: 'All', skillAll: 'Send all', skillOff: 'Hide all (save tokens)', skillOnly: 'Allow list only',
+        tools: 'Tools', toolsHint: 'Resident = in schema; Outline = one-line hint, call via capability; Hidden = omitted',
+        sections: 'Prompt sections', sectionsHint: 'Includes System sections & User runtime contexts; ticked ones are omitted; expand to inspect text',
+        autoTools: 'Auto-hide a tool section when none of its tools is resident',
+        autoBadge: 'auto',
+        secSys: 'System', secCtx: 'User context',
+        messages: 'Dynamic user msgs', messagesHint: 'Runtime user-role injections (no static preview); ticked kinds are dropped in pre-step',
+        viewText: 'Text', hideText: 'Hide', emptyText: '(empty)',
+        resident: 'Resident', outline: 'Outline', hidden: 'Hidden', entry: 'entry',
+        empty: 'No majia yet. Load the 3 starter presets below, or open the editor.',
+        filter: 'Search tools or descriptions…', loading: 'Loading…', pick: 'Pick a majia or load presets',
+        bulkAll: 'All resident', bulkCore: 'Core resident', bulkOutline: 'All outline', bulkHide: 'All hidden',
+        skillPh: 'Extra skill names, comma-separated', openPanel: 'Open the wide majia editor',
+        settingsDesc: 'The majia editor opens in a wide modal instead of the narrow Settings pane.',
+        saved_pct: 'saved', noMatch: 'No matching tools',
+        needSession: 'No open session, so file/shell tools are missing from this list. Open a session and refresh.',
+        cardList: 'list is disabled', cardDescribe: 'Inspect {names}', cardCall: 'Call {names}',
+        cardSwitch: 'Switch to {mode}', cardQuery: 'Query current majia', cardReport: 'Measure context usage',
+        statePreparing: 'preparing…', stateRunning: 'running', stateFailed: 'failed', stateDone: 'done',
+        listJoin: ', ',
+      },
+    }
+
+    // 颜色一律从 currentColor 派生：宿主主题是深是浅都能看清，不依赖具体设计令牌。
+    const tok = {
+      text: 'currentColor',
+      dim: 'color-mix(in srgb, currentColor 62%, transparent)',
+      mute: 'color-mix(in srgb, currentColor 40%, transparent)',
+      bg: 'color-mix(in srgb, currentColor 5%, transparent)',
+      bg2: 'color-mix(in srgb, currentColor 10%, transparent)',
+      border: 'color-mix(in srgb, currentColor 20%, transparent)',
+      accent: 'var(--dsw-alias-state-business-primary, #4c8dff)',
+      accentBg: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #4c8dff) 16%, transparent)',
+    }
+
+    function fmtChars(n) { return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}` }
+
+    // 马甲显示名：英文界面优先 nameEn，中文界面优先 name。
+    function displayName(mode, lang) {
+      if (!mode) return ''
+      if (lang === 'en') return mode.nameEn || mode.name || mode.id
+      return mode.name || mode.nameEn || mode.id
+    }
+
+    // 占位符替换：fmt('查看 {names}', { names: 'a、b' })
+    function fmt(template, vars) {
+      return String(template ?? '').replace(/\{(\w+)\}/g, (whole, key) => (key in vars ? String(vars[key]) : whole))
+    }
+
+    // 「常用常驻」批量按钮用；推荐模板本身由后端生成。
+    const CORE_TOOL = /^(read|write|apply_patch|bash|glob|grep|todo_write|working_directory|read_image)$/
+    function isCoreTool(name) { return CORE_TOOL.test(name) }
+
+    // 推荐模板由后端按真实工具表生成，界面只做本地化。
+    async function fetchPresets(lang) {
+      const { presets } = await api('presets')
+      return (presets ?? []).map(preset => {
+        const { nameEn, ...rest } = preset
+        return { ...rest, name: lang === 'en' ? (nameEn || preset.name) : preset.name }
+      })
+    }
+
+    function tierOfTool(mode, tool) {
+      if (tool.entry) return 'resident'
+      return mode.tools?.tiers?.[tool.name] ?? mode.tools?.default ?? 'resident'
+    }
+
+    function summarizeMode(mode, tools) {
+      const count = { resident: 0, outline: 0, hidden: 0 }
+      let resChars = 0, totalChars = 0, outlineChars = 0
+      for (const tool of tools) {
+        totalChars += tool.chars || 0
+        const tier = tierOfTool(mode, tool)
+        count[tier]++
+        if (tier === 'resident') resChars += tool.chars || 0
+        if (tier === 'outline') {
+          // 与后端大纲段的写法一致：名字 + 一句 60 字以内的提示。
+          const brief = (tool.description || '').replace(/\s+/g, ' ').trim()
+          outlineChars += 3 + tool.name.length + (brief ? Math.min(60, brief.length) + 1 : 0)
+        }
+      }
+      if (count.outline > 0) outlineChars += 120
+      const savedPct = totalChars > 0 ? Math.max(0, Math.round((1 - resChars / totalChars) * 100)) : 0
+      return { ...count, resChars, totalChars, outlineChars, savedPct }
+    }
+
+    // 服务端在 /state 里给 locale，优先用它：界面文案和模型侧文案才能保持一致。
+    let serverLocale = ''
+    function useLang() {
+      if (serverLocale) return /^zh/i.test(serverLocale) ? 'zh' : 'en'
+      const lang = (typeof document !== 'undefined' && (document.documentElement.lang || '')) || ''
+      return /^zh/i.test(lang) ? 'zh' : 'en'
+    }
+
+    async function api(action, body) {
+      const options = body
+        ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+        : {}
+      const response = await fetch(`${API}/${action}`, options)
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || data.ok === false) throw new Error(data.error ?? `HTTP ${response.status}`)
+      if (data.locale) serverLocale = data.locale
+      return data
+    }
+
+    function notifyChanged() {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CHANGE_EVENT))
+    }
+    function openEditorModal() {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(OPEN_EVENT))
+    }
+
+    // 浮层要 portal 到 body，会脱离主题作用域，所以显式取锚点的实际前景/背景色。
+    function readTheme(el) {
+      let node = el
+      let bg = ''
+      while (node && node !== document.documentElement) {
+        const c = getComputedStyle(node).backgroundColor
+        if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { bg = c; break }
+        node = node.parentElement
+      }
+      if (!bg) bg = getComputedStyle(document.body).backgroundColor || '#ffffff'
+      return { color: getComputedStyle(el).color || '#e6e6e6', bg }
+    }
+
+    function inputStyle() {
+      return {
+        width: '100%', boxSizing: 'border-box', padding: '6px 10px', borderRadius: 8,
+        border: `1px solid ${tok.border}`, background: tok.bg, color: tok.text, font: 'inherit', fontSize: 13,
+      }
+    }
+
+    // 选中态只换边框和底色，不换字色：任何主题下文字都读得出来。
+    function pill(active, compact) {
+      return {
+        padding: compact ? '2px 8px' : '4px 10px', borderRadius: 999, cursor: 'pointer',
+        font: 'inherit', fontSize: compact ? 11 : 12, whiteSpace: 'nowrap', flexShrink: 0,
+        border: `1px solid ${active ? tok.accent : tok.border}`,
+        background: active ? tok.accentBg : 'transparent',
+        color: tok.text,
+        fontWeight: active ? 600 : 400,
+      }
+    }
+
+    function PopoverPortal(props) {
+      const { anchorRef, onClose, children } = props
+      const [pos, setPos] = React.useState(null)
+      const [theme, setTheme] = React.useState(null)
+      const boxRef = React.useRef(null)
+
+      React.useLayoutEffect(() => {
+        const el = anchorRef.current
+        if (!el) return
+        setTheme(readTheme(el))
+        const update = () => {
+          const r = el.getBoundingClientRect()
+          setPos({
+            left: Math.max(8, Math.min(r.left, window.innerWidth - 300)),
+            bottom: Math.max(8, window.innerHeight - r.top + 8),
+          })
+        }
+        update()
+        window.addEventListener('resize', update)
+        return () => window.removeEventListener('resize', update)
+      }, [anchorRef])
+
+      React.useEffect(() => {
+        const onDown = (e) => {
+          if (anchorRef.current?.contains(e.target)) return
+          if (boxRef.current?.contains(e.target)) return
+          onClose()
+        }
+        const onKey = (e) => { if (e.key === 'Escape') onClose() }
+        document.addEventListener('mousedown', onDown)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [anchorRef, onClose])
+
+      if (!pos || !theme) return null
+      const box = h('div', {
+        ref: boxRef,
+        style: {
+          position: 'fixed', left: pos.left, bottom: pos.bottom, zIndex: 9999,
+          width: 288, maxWidth: 'calc(100vw - 16px)', maxHeight: '60vh', overflowY: 'auto',
+          color: theme.color, background: theme.bg,
+          border: `1px solid ${tok.border}`, borderRadius: 12, padding: 6,
+          boxShadow: '0 10px 30px rgba(0,0,0,.28)',
+          display: 'flex', flexDirection: 'column', gap: 2, fontSize: 13,
+        },
+      }, children)
+
+      return ReactDOM && typeof document !== 'undefined' ? ReactDOM.createPortal(box, document.body) : box
+    }
+
+    // 输入框工具栏左侧：当前马甲，点开浮层选择
+    function Chip(props) {
+      const lang = useLang()
+      const t = STR[lang]
+      const [state, setState] = React.useState(null)
+      const [open, setOpen] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const btnRef = React.useRef(null)
+      const session = props.sessionId
+
+      const reload = React.useCallback(() => {
+        if (!session) return
+        api(`state?session=${encodeURIComponent(session)}`).then(setState).catch(() => {})
+      }, [session])
+
+      React.useEffect(() => { reload() }, [reload])
+      React.useEffect(() => {
+        window.addEventListener(CHANGE_EVENT, reload)
+        return () => window.removeEventListener(CHANGE_EVENT, reload)
+      }, [reload])
+
+      if (!session) return null
+      const modes = state?.modes ?? []
+      const tools = state?.tools ?? []
+      const activeId = state?.active ?? ''
+      const current = modes.find(m => m.id === activeId)
+
+      const choose = async (id) => {
+        setBusy(true)
+        try {
+          await api('switch', { session, mode: id })
+          setState(s => s ? { ...s, active: id } : s)
+          setOpen(false)
+          notifyChanged()
+        } finally { setBusy(false) }
+      }
+
+      const loadStarter = async () => {
+        setBusy(true)
+        try {
+          const presets = await fetchPresets(lang)
+          await api('save', { modes: presets })
+          setState(s => s ? { ...s, modes: presets } : s)
+          notifyChanged()
+        } finally { setBusy(false) }
+      }
+
+      const rowStyle = (isSelected) => ({
+        display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left',
+        padding: '7px 10px', borderRadius: 8, cursor: busy ? 'default' : 'pointer',
+        font: 'inherit', color: tok.text, border: 'none',
+        background: isSelected ? tok.bg2 : 'transparent',
+      })
+
+      return h('div', { style: { display: 'inline-flex', alignItems: 'center' } },
+        h('button', {
+          ref: btnRef,
+          type: 'button',
+          onClick: () => setOpen(v => !v),
+          disabled: busy,
+          title: t.mode,
+          style: {
+            display: 'inline-flex', alignItems: 'center', gap: 5, height: 28, padding: '0 10px',
+            borderRadius: 999, cursor: 'pointer', font: 'inherit', fontSize: 12,
+            whiteSpace: 'nowrap', flexShrink: 0, color: tok.text,
+            border: `1px solid ${current ? tok.accent : tok.border}`,
+            background: current ? tok.accentBg : 'transparent',
+          },
+        },
+        h('span', { style: { fontSize: 13, lineHeight: 1 } }, '🎭'),
+        h('span', null, current ? displayName(current, lang) : t.mode),
+        h('span', { style: { opacity: .55, fontSize: 10 } }, open ? '▴' : '▾')),
+        open && h(PopoverPortal, { anchorRef: btnRef, onClose: () => setOpen(false) },
+          h('button', { type: 'button', disabled: busy, onClick: () => choose(''), style: rowStyle(!current) },
+            h('span', { style: { width: 14, color: tok.accent, fontWeight: 700 } }, !current ? '✓' : ''),
+            h('div', { style: { flex: 1, minWidth: 0 } },
+              h('div', { style: { fontWeight: 500 } }, t.def),
+              h('div', { style: { fontSize: 11, color: tok.dim } }, t.defDesc))),
+          modes.length > 0 && h('div', { style: { height: 1, background: tok.border, margin: '4px 6px' } }),
+          modes.map(mode => {
+            const stat = summarizeMode(mode, tools)
+            const selected = mode.id === activeId
+            return h('button', {
+              key: mode.id, type: 'button', disabled: busy,
+              onClick: () => choose(mode.id), style: rowStyle(selected),
+            },
+            h('span', { style: { width: 14, color: tok.accent, fontWeight: 700 } }, selected ? '✓' : ''),
+            h('div', { style: { flex: 1, minWidth: 0 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                h('span', { style: { fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, displayName(mode, lang)),
+                mode.id === state?.defaultMode && h('span', {
+                  style: {
+                    fontSize: 10, padding: '1px 5px', borderRadius: 4, flexShrink: 0,
+                    border: `1px solid ${tok.accent}`, color: tok.accent,
+                  },
+                }, t.defaultBadge)),
+              h('div', { style: { fontSize: 11, color: tok.dim } },
+                `${t.resident} ${stat.resident} · ${t.outline} ${stat.outline} · ${t.hidden} ${stat.hidden} · ${t.saved_pct} ${stat.savedPct}%`)))
+          }),
+          modes.length === 0 && h('div', { style: { padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 8 } },
+            h('div', { style: { fontSize: 12, color: tok.dim, lineHeight: 1.5 } }, t.empty),
+            h('button', {
+              type: 'button', disabled: busy, onClick: loadStarter,
+              style: { ...pill(false), fontWeight: 500, background: tok.accentBg, borderColor: tok.accent },
+            }, `⚡ ${t.presets}`)),
+          h('div', { style: { borderTop: `1px solid ${tok.border}`, marginTop: 4, paddingTop: 4 } },
+            h('button', {
+              type: 'button',
+              onClick: () => { setOpen(false); openEditorModal() },
+              style: {
+                width: '100%', textAlign: 'left', padding: '6px 10px', borderRadius: 8, cursor: 'pointer',
+                font: 'inherit', fontSize: 12, fontWeight: 500, border: 'none', background: 'transparent', color: tok.accent,
+              },
+            }, `⚙ ${t.openPanel}`))))
+    }
+
+    function Field(props) {
+      return h('div', { style: { display: 'flex', gap: 10, alignItems: 'flex-start' } },
+        h('div', { style: { width: 64, flex: '0 0 auto', paddingTop: 6, color: tok.dim, fontSize: 12 } }, props.label),
+        h('div', { style: { flex: 1, minWidth: 0 } }, props.children))
+    }
+
+    function TierButtons(props) {
+      const { tool, tier, onSet, t } = props
+      return h('div', { style: { flex: '0 0 auto', display: 'flex', gap: 3 } },
+        TIERS.map(value => h('button', {
+          key: value, type: 'button', disabled: tool.entry,
+          onClick: () => onSet(tool.name, value),
+          style: {
+            width: 40, padding: '2px 0', borderRadius: 6, font: 'inherit', fontSize: 11,
+            whiteSpace: 'nowrap', flexShrink: 0, textAlign: 'center',
+            cursor: tool.entry ? 'default' : 'pointer',
+            border: `1px solid ${tier === value ? tok.accent : tok.border}`,
+            background: tier === value ? tok.accentBg : 'transparent',
+            color: tool.entry ? tok.mute : tok.text,
+            fontWeight: tier === value ? 600 : 400,
+            opacity: tool.entry && value !== 'resident' ? .35 : 1,
+          },
+        }, t[value])))
+    }
+
+    function ToolRow(props) {
+      const { tool, tier, onSet, t } = props
+      return h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px',
+          borderTop: `1px solid ${tok.border}`,
+        },
+      },
+      h('span', {
+        title: tool.description ? `${tool.name}\n${tool.description}` : tool.name,
+        style: {
+          flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          fontFamily: 'ui-monospace, monospace', fontSize: 12,
+          color: tool.entry ? tok.dim : tok.text,
+        },
+      }, tool.name),
+      h('span', {
+        style: { flex: '0 0 auto', width: 32, textAlign: 'right', fontSize: 10, color: tok.mute },
+      }, fmtChars(tool.chars || 0)),
+      h(TierButtons, { tool, tier, onSet, t }))
+    }
+
+    function ToolGroup(props) {
+      const { group, list, t, tierOf, onSet, onSetGroup } = props
+      const header = list.length > 1 && h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px',
+          background: tok.bg2, borderTop: `1px solid ${tok.border}`,
+        },
+      },
+      h('span', {
+        style: {
+          flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          fontSize: 11, fontWeight: 600, color: tok.dim, fontFamily: 'ui-monospace, monospace',
+        },
+      }, `${group} · ${list.length}`),
+      h('div', { style: { flex: '0 0 auto', display: 'flex', gap: 3 } },
+        TIERS.map(value => h('button', {
+          key: value, type: 'button', onClick: () => onSetGroup(list, value),
+          style: {
+            width: 40, padding: '1px 0', borderRadius: 5, fontSize: 10, cursor: 'pointer',
+            font: 'inherit', whiteSpace: 'nowrap', flexShrink: 0, textAlign: 'center',
+            border: `1px solid ${tok.border}`, background: 'transparent', color: tok.dim,
+          },
+        }, t[value]))))
+
+      return h('div', null, header, list.map(tool => h(ToolRow, {
+        key: tool.name, tool, tier: tierOf(tool.name), onSet, t,
+      })))
+    }
+
+    function Editor(props) {
+      const { mode, patch, tools, sections, messageKinds, models, skillsList, autoDrop, t } = props
+      const lang = useLang()
+      const [filter, setFilter] = React.useState('')
+      const [tierFilter, setTierFilter] = React.useState('all')
+      const [expandedSec, setExpandedSec] = React.useState(null)
+      const tiers = mode.tools?.tiers ?? {}
+      const tierOf = (name) => {
+        const tool = tools.find(x => x.name === name)
+        return tool ? tierOfTool(mode, tool) : (tiers[name] ?? mode.tools?.default ?? 'resident')
+      }
+      const setTier = (name, tier) => patch({ tools: { ...mode.tools, tiers: { ...tiers, [name]: tier } } })
+      const setBulk = (resolver, defTier) => {
+        const next = {}
+        for (const tool of tools) if (!tool.entry) next[tool.name] = resolver(tool.name)
+        patch({ tools: { ...mode.tools, tiers: next, default: defTier } })
+      }
+      const setGroup = (list, tier) => {
+        const next = { ...tiers }
+        for (const tool of list) if (!tool.entry) next[tool.name] = tier
+        patch({ tools: { ...mode.tools, tiers: next } })
+      }
+
+      const stat = summarizeMode(mode, tools)
+      const q = filter.trim().toLowerCase()
+      const visible = tools.filter(tool => {
+        if (tierFilter !== 'all' && tierOfTool(mode, tool) !== tierFilter) return false
+        if (!q) return true
+        return tool.name.toLowerCase().includes(q) || (tool.description || '').toLowerCase().includes(q)
+      })
+      const groups = new Map()
+      for (const tool of visible) {
+        const at = tool.name.indexOf('_')
+        const key = at > 0 ? `${tool.name.slice(0, at)}_*` : tool.name
+        groups.set(key, [...(groups.get(key) ?? []), tool])
+      }
+
+      const droppedSec = new Set(mode.sections?.drop ?? [])
+      const droppedCtx = new Set(mode.contexts?.drop ?? [])
+      const droppedMsg = new Set(mode.messages?.drop ?? [])
+      const autoSet = new Set(autoDrop ?? [])
+      const skills = mode.skills ?? {}
+      const allowSet = new Set(skills.allow ?? [])
+      const curModelKey = mode.model?.provider && mode.model?.model ? `${mode.model.provider}/${mode.model.model}` : ''
+      const modelKnown = !curModelKey || models.some(m => `${m.provider}/${m.model}` === curModelKey)
+
+      const tierChips = [['all', t.all, tools.length], ...TIERS.map(k => [k, t[k], stat[k]])]
+
+      return h(React.Fragment, null,
+        h('div', {
+          style: {
+            display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10,
+            background: tok.bg2, border: `1px solid ${tok.border}`, fontSize: 12,
+          },
+        },
+        h('span', {
+          style: { flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: tok.dim },
+        }, `${t.resident} ${stat.resident}（${fmtChars(stat.resChars)}）· ${t.outline} ${stat.outline}（${fmtChars(stat.outlineChars)}）· ${t.hidden} ${stat.hidden}`),
+        h('span', { style: { flex: '0 0 auto', color: tok.accent, fontWeight: 600, whiteSpace: 'nowrap' } },
+          `${t.saved_pct} ${stat.savedPct}%`)),
+        h(Field, { label: t.name }, h('input', {
+          value: (lang === 'en' ? mode.nameEn ?? '' : mode.name ?? ''), placeholder: t.namePh,
+          onChange: event => patch(lang === 'en' ? { nameEn: event.target.value } : { name: event.target.value }),
+          style: inputStyle(),
+        })),
+        h(Field, { label: t.persona }, h('textarea', {
+          value: mode.persona ?? '', rows: 3, placeholder: t.personaHint,
+          onChange: event => patch({ persona: event.target.value }),
+          style: { ...inputStyle(), resize: 'vertical' },
+        })),
+        h(Field, { label: t.model }, h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          models.length > 0 && h('select', {
+            value: modelKnown ? curModelKey : '__custom__',
+            onChange: event => {
+              const v = event.target.value
+              if (!v) patch({ model: { provider: '', model: '' } })
+              else if (v !== '__custom__') {
+                const [provider, ...rest] = v.split('/')
+                patch({ model: { provider, model: rest.join('/') } })
+              }
+            },
+            style: { ...inputStyle(), flex: 1, minWidth: 180 },
+          },
+          h('option', { value: '' }, t.modelDef),
+          models.map(m => h('option', { key: `${m.provider}/${m.model}`, value: `${m.provider}/${m.model}` },
+            `${m.providerName} / ${m.name}`)),
+          !modelKnown && h('option', { value: '__custom__' }, `${t.modelCustom} (${curModelKey})`)),
+          (models.length === 0 || !modelKnown) && h('div', { style: { display: 'flex', gap: 8, flex: 1, minWidth: 180 } },
+            h('input', {
+              value: mode.model?.provider ?? '', placeholder: 'provider',
+              onChange: event => patch({ model: { ...mode.model, provider: event.target.value } }),
+              style: inputStyle(),
+            }),
+            h('input', {
+              value: mode.model?.model ?? '', placeholder: 'model',
+              onChange: event => patch({ model: { ...mode.model, model: event.target.value } }),
+              style: inputStyle(),
+            })))),
+        h(Field, { label: t.skills }, h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          h('div', { style: { color: tok.dim, fontSize: 12, lineHeight: 1.5 } }, t.skillsHint),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+            ['all', 'off', 'only'].map(rule => h('button', {
+              key: rule, type: 'button',
+              onClick: () => patch({ skills: { ...skills, catalog: rule } }),
+              style: pill((skills.catalog ?? 'all') === rule),
+            }, t[rule === 'all' ? 'skillAll' : rule === 'off' ? 'skillOff' : 'skillOnly']))),
+          skills.catalog === 'only' && h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+            skillsList.length > 0 && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              skillsList.map(s => h('button', {
+                key: s.name, type: 'button', title: s.description || s.name,
+                onClick: () => {
+                  const next = new Set(allowSet)
+                  if (allowSet.has(s.name)) next.delete(s.name); else next.add(s.name)
+                  patch({ skills: { ...skills, allow: [...next] } })
+                },
+                style: pill(allowSet.has(s.name), true),
+              }, s.name))),
+            h('input', {
+              value: (skills.allow ?? []).join(', '), placeholder: t.skillPh,
+              onChange: event => patch({
+                skills: { ...skills, allow: event.target.value.split(',').map(v => v.trim()).filter(Boolean) },
+              }),
+              style: inputStyle(),
+            })))),
+        h(Field, { label: t.tools }, h('div', null,
+          h('div', { style: { color: tok.dim, marginBottom: 6, fontSize: 12, lineHeight: 1.5 } }, t.toolsHint),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 } },
+            tierChips.map(([key, label, count]) => h('button', {
+              key, type: 'button', onClick: () => setTierFilter(key),
+              style: pill(tierFilter === key, true),
+            }, `${label} ${count}`))),
+          h('input', {
+            value: filter, placeholder: t.filter,
+            onChange: event => setFilter(event.target.value),
+            style: { ...inputStyle(), marginBottom: 6 },
+          }),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 } },
+            h('button', { type: 'button', onClick: () => setBulk(() => 'resident', 'resident'), style: pill(false, true) }, t.bulkAll),
+            h('button', { type: 'button', onClick: () => setBulk(n => isCoreTool(n) ? 'resident' : 'outline', 'outline'), style: pill(false, true) }, t.bulkCore),
+            h('button', { type: 'button', onClick: () => setBulk(() => 'outline', 'outline'), style: pill(false, true) }, t.bulkOutline),
+            h('button', { type: 'button', onClick: () => setBulk(() => 'hidden', 'hidden'), style: pill(false, true) }, t.bulkHide)),
+          h('div', { style: { maxHeight: 320, overflow: 'auto', border: `1px solid ${tok.border}`, borderRadius: 8 } },
+            visible.length === 0 && h('div', { style: { padding: 12, color: tok.dim, fontSize: 12 } }, t.noMatch),
+            [...groups.entries()].map(([group, list]) => h(ToolGroup, {
+              key: group, group, list, t, tierOf, onSet: setTier, onSetGroup: setGroup,
+            }))))),
+        sections.length > 0 && h(Field, { label: t.sections }, h('div', null,
+          h('div', { style: { color: tok.dim, marginBottom: 6, fontSize: 12, lineHeight: 1.5 } }, t.sectionsHint),
+          h('label', {
+            style: {
+              display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6, fontSize: 12,
+              cursor: 'pointer', color: tok.text,
+            },
+          },
+          h('input', {
+            type: 'checkbox',
+            checked: mode.sections?.autoTools !== false,
+            onChange: event => patch({ sections: { ...(mode.sections ?? {}), autoTools: event.target.checked } }),
+          }),
+          h('span', null, t.autoTools)),
+          h('div', { style: { border: `1px solid ${tok.border}`, borderRadius: 8, maxHeight: 280, overflow: 'auto' } },
+            sections.map((part, idx) => {
+              const isCtx = part.kind === 'context'
+              const key = `${part.kind || 'section'}:${part.name}`
+              const auto = !isCtx && autoSet.has(part.name)
+              const isDropped = auto || (isCtx ? droppedCtx : droppedSec).has(part.name)
+              const open = expandedSec === key
+              return h('div', { key, style: { borderTop: idx ? `1px solid ${tok.border}` : 'none' } },
+                h('div', {
+                  style: {
+                    display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px',
+                    background: isDropped ? tok.accentBg : 'transparent',
+                  },
+                },
+                h('input', {
+                  type: 'checkbox',
+                  checked: isDropped,
+                  disabled: auto,
+                  title: auto ? t.autoTools : '',
+                  onChange: event => {
+                    const base = isCtx ? droppedCtx : droppedSec
+                    const next = new Set(base)
+                    if (event.target.checked) next.add(part.name)
+                    else next.delete(part.name)
+                    patch(isCtx ? { contexts: { drop: [...next] } } : { sections: { drop: [...next] } })
+                  },
+                }),
+                h('span', {
+                  style: {
+                    fontSize: 10, padding: '1px 5px', borderRadius: 4, flexShrink: 0,
+                    border: `1px solid ${isCtx ? tok.accent : tok.border}`,
+                    color: isCtx ? tok.accent : tok.dim,
+                  },
+                }, isCtx ? t.secCtx : t.secSys),
+                h('span', { style: { fontFamily: 'ui-monospace, monospace', fontSize: 12, flexShrink: 0 } }, part.name),
+                auto && h('span', {
+                  style: {
+                    fontSize: 10, padding: '1px 5px', borderRadius: 4, flexShrink: 0,
+                    border: `1px solid ${tok.accent}`, color: tok.accent,
+                  },
+                }, t.autoBadge),
+                part.source && h('span', {
+                  style: {
+                    fontSize: 11, color: tok.dim, background: tok.bg2, padding: '1px 6px', borderRadius: 4,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 200,
+                  },
+                }, part.source),
+                h('span', { style: { flex: 1 } }),
+                h('span', { style: { fontSize: 11, color: tok.mute, flexShrink: 0 } }, fmtChars(part.chars || 0)),
+                h('button', {
+                  type: 'button',
+                  onClick: () => setExpandedSec(open ? null : key),
+                  style: { ...pill(open, true), padding: '1px 7px', fontSize: 11 },
+                }, open ? `${t.hideText} ▴` : `${t.viewText} ▾`)),
+                open && h('pre', {
+                  style: {
+                    margin: 0, padding: '8px 10px', fontSize: 11, lineHeight: 1.5,
+                    fontFamily: 'ui-monospace, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                    background: tok.bg, color: tok.dim, borderTop: `1px solid ${tok.border}`,
+                    maxHeight: 180, overflow: 'auto',
+                  },
+                }, part.text || t.emptyText))
+            })))),
+        messageKinds.length > 0 && h(Field, { label: t.messages }, h('div', null,
+          h('div', { style: { color: tok.dim, marginBottom: 6, fontSize: 12, lineHeight: 1.5 } }, t.messagesHint),
+          h('div', { style: { border: `1px solid ${tok.border}`, borderRadius: 8, maxHeight: 220, overflow: 'auto' } },
+            messageKinds.map((item, idx) => h('label', {
+              key: item.kind,
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', cursor: 'pointer',
+                borderTop: idx ? `1px solid ${tok.border}` : 'none',
+                background: droppedMsg.has(item.kind) ? tok.accentBg : 'transparent',
+              },
+            },
+            h('input', {
+              type: 'checkbox',
+              checked: droppedMsg.has(item.kind),
+              onChange: event => {
+                const next = new Set(droppedMsg)
+                if (event.target.checked) next.add(item.kind)
+                else next.delete(item.kind)
+                patch({ messages: { drop: [...next] } })
+              },
+            }),
+            h('span', { style: { fontFamily: 'ui-monospace, monospace', fontSize: 12, flexShrink: 0 } }, item.kind),
+            h('span', {
+              style: { fontSize: 11, color: tok.dim, background: tok.bg2, padding: '1px 6px', borderRadius: 4, flexShrink: 0 },
+            }, item.source),
+            h('span', { style: { fontSize: 12, color: tok.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.desc)))))))
+    }
+
+    // 设置页：管理马甲
+    function Panel() {
+      const lang = useLang()
+      const t = STR[lang]
+      const [state, setState] = React.useState(null)
+      const [modes, setModes] = React.useState([])
+      const [selected, setSelected] = React.useState(0)
+      const [dirty, setDirty] = React.useState(false)
+      const [message, setMessage] = React.useState('')
+
+      const reload = React.useCallback(() => api('state').then(next => {
+        setState(next)
+        setModes(next.modes ?? [])
+        setDirty(false)
+      }).catch(error => setMessage(String(error.message ?? error))), [])
+
+      React.useEffect(() => { void reload() }, [reload])
+
+      if (!state) return h('div', { style: { padding: 16, color: tok.dim, fontSize: 13 } }, message || t.loading)
+
+      const tools = state.tools ?? []
+      const mode = modes[selected]
+      const patch = (next) => {
+        setModes(list => list.map((item, index) => index === selected ? { ...item, ...next } : item))
+        setDirty(true)
+        setMessage('')
+      }
+      const save = async () => {
+        setMessage('')
+        try {
+          await api('save', { modes })
+          setDirty(false)
+          setMessage(t.saved)
+          notifyChanged()
+        } catch (error) { setMessage(String(error.message ?? error)) }
+      }
+      const add = () => {
+        const id = `mode-${Date.now().toString(36)}`
+        const next = [...modes, {
+          id, name: '', persona: '',
+          tools: { tiers: {}, default: 'resident' }, sections: { drop: [] },
+          skills: { catalog: 'all', allow: [] }, model: { provider: '', model: '' },
+        }]
+        setModes(next)
+        setSelected(next.length - 1)
+        setDirty(true)
+      }
+      const duplicate = async () => {
+        if (!mode) return
+        setMessage('')
+        try {
+          // 有未保存的修改先落盘，复制的就是当前编辑的这一版。
+          if (dirty) await api('save', { modes })
+          const result = await api('duplicate', { id: mode.id })
+          const next = result.modes ?? [...modes, result.mode]
+          setModes(next)
+          setSelected(Math.max(0, next.findIndex(item => item.id === result.mode?.id)))
+          setDirty(false)
+          setMessage(t.copyDone)
+          notifyChanged()
+        } catch (error) { setMessage(String(error.message ?? error)) }
+      }
+      const toggleDefault = async () => {
+        if (!mode) return
+        setMessage('')
+        try {
+          const next = state.defaultMode === mode.id ? '' : mode.id
+          await api('default', { mode: next })
+          setState(s => s ? { ...s, defaultMode: next } : s)
+          setMessage(next ? t.defaultDone : t.unsetDefault)
+          notifyChanged()
+        } catch (error) { setMessage(String(error.message ?? error)) }
+      }
+      const audit = mode ? state.audit?.[mode.id] : null
+      const staleText = (item) => {
+        if (!item) return ''
+        const parts = []
+        if (item.tools?.length) parts.push(`${t.staleTools}: ${item.tools.join(', ')}`)
+        if (item.sections?.length) parts.push(`${t.staleSections}: ${item.sections.join(', ')}`)
+        if (item.contexts?.length) parts.push(`${t.staleContexts}: ${item.contexts.join(', ')}`)
+        if (item.skills?.length) parts.push(`${t.staleSkills}: ${item.skills.join(', ')}`)
+        if (item.messages?.length) parts.push(`${t.staleMessages}: ${item.messages.join(', ')}`)
+        if (item.model) parts.push(`${t.staleModel}: ${item.model}`)
+        return parts.join('；')
+      }
+      const prune = async () => {
+        if (!mode) return
+        setMessage('')
+        try {
+          if (dirty) await api('save', { modes })
+          await api('prune', { mode: mode.id })
+          await reload()
+          setMessage(t.pruneDone)
+          notifyChanged()
+        } catch (error) { setMessage(String(error.message ?? error)) }
+      }
+      const importPresets = async () => {
+        setMessage('')
+        try {
+          const presets = await fetchPresets(lang)
+          const existing = new Set(modes.map(m => m.id))
+          const added = presets.filter(p => !existing.has(p.id))
+          if (added.length === 0) return
+          const next = [...modes, ...added]
+          setModes(next)
+          setSelected(modes.length)
+          setDirty(true)
+          setMessage(t.presetsDone)
+        } catch (error) { setMessage(String(error.message ?? error)) }
+      }
+      const remove = () => {
+        const next = modes.filter((_, index) => index !== selected)
+        setModes(next)
+        setSelected(Math.max(0, Math.min(selected, next.length - 1)))
+        setDirty(true)
+      }
+
+      const sidebar = h('div', { style: { width: 168, flex: '0 0 auto', display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { fontWeight: 600, fontSize: 15, marginBottom: 4 } }, t.title),
+        modes.map((item, index) => {
+          const stat = summarizeMode(item, tools)
+          return h('button', {
+            key: item.id, type: 'button',
+            onClick: () => { setSelected(index); setMessage('') },
+            style: {
+              textAlign: 'left', padding: '7px 10px', borderRadius: 8, cursor: 'pointer', font: 'inherit',
+              border: `1px solid ${index === selected ? tok.accent : tok.border}`,
+              background: index === selected ? tok.accentBg : 'transparent', color: tok.text,
+            },
+          },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+            h('span', { style: { fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, displayName(item, lang)),
+            item.id === state.defaultMode && h('span', {
+              style: {
+                fontSize: 10, padding: '1px 5px', borderRadius: 4, flexShrink: 0,
+                border: `1px solid ${tok.accent}`, color: tok.accent,
+              },
+            }, t.defaultBadge),
+            (state.audit?.[item.id]?.total ?? 0) > 0 && h('span', {
+              title: staleText(state.audit?.[item.id]),
+              style: { fontSize: 10, color: '#e5484d', flexShrink: 0 },
+            }, `⚠ ${state.audit[item.id].total}`)),
+          h('div', { style: { fontSize: 11, color: tok.dim } }, `${t.resident} ${stat.resident} · ${t.saved_pct} ${stat.savedPct}%`))
+        }),
+        h('button', {
+          type: 'button', onClick: add,
+          style: {
+            marginTop: 4, padding: '7px 10px', borderRadius: 8, cursor: 'pointer', font: 'inherit',
+            border: `1px dashed ${tok.border}`, background: 'transparent', color: tok.text,
+          },
+        }, `+ ${t.add}`),
+        h('button', {
+          type: 'button', onClick: importPresets,
+          style: { ...pill(false), padding: '7px 10px' },
+        }, `⚡ ${t.presets}`))
+
+      const body = h('div', { style: { flex: 1, minWidth: 0, overflowY: 'auto', paddingRight: 4, display: 'flex', flexDirection: 'column', gap: 12 } },
+        state.scoped === false && h('div', {
+          style: {
+            padding: '8px 10px', borderRadius: 8, fontSize: 12, lineHeight: 1.5,
+            border: `1px solid ${tok.border}`, background: tok.bg2, color: tok.dim,
+          },
+        }, t.needSession),
+        audit && audit.total > 0 && h('div', {
+          style: {
+            display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+            padding: '8px 10px', borderRadius: 8, fontSize: 12, lineHeight: 1.6,
+            border: '1px solid #e5484d', background: tok.bg2, color: tok.text,
+          },
+        },
+        h('span', { style: { flex: 1, minWidth: 0 } }, `⚠ ${t.staleTitle}：${staleText(audit)}`),
+        h('button', {
+          type: 'button', onClick: prune, disabled: state.scoped === false,
+          title: state.scoped === false ? t.needSession : '',
+          style: { ...pill(false), opacity: state.scoped === false ? .5 : 1 },
+        }, t.prune)),
+        !mode && h('div', { style: { color: tok.dim, paddingTop: 8 } }, t.pick),
+        mode && h(Editor, {
+          mode, patch, t, tools,
+          sections: state.sections ?? [],
+          messageKinds: state.messageKinds ?? [],
+          models: state.models ?? [],
+          skillsList: state.skills ?? [],
+          autoDrop: state.autoDrop?.[mode.id] ?? [],
+        }),
+        (mode || dirty) && h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', paddingTop: 4 } },
+          h('button', {
+            type: 'button', onClick: save, disabled: !dirty,
+            style: {
+              padding: '7px 18px', borderRadius: 8, font: 'inherit', fontWeight: 500,
+              border: `1px solid ${dirty ? tok.accent : tok.border}`,
+              cursor: dirty ? 'pointer' : 'default',
+              background: dirty ? tok.accentBg : 'transparent', color: dirty ? tok.text : tok.dim,
+            },
+          }, t.save),
+          mode && h('button', { type: 'button', onClick: duplicate, style: pill(false) }, t.copy),
+          mode && h('button', {
+            type: 'button', onClick: toggleDefault, style: pill(state.defaultMode === mode.id),
+          }, state.defaultMode === mode.id ? t.unsetDefault : t.setDefault),
+          mode && h('button', { type: 'button', onClick: remove, style: pill(false) }, t.del),
+          (message || (dirty ? t.dirty : '')) && h('span', { style: { fontSize: 12, color: tok.dim } }, message || t.dirty)))
+
+      return h('div', {
+        style: { display: 'flex', gap: 16, padding: 16, color: tok.text, fontSize: 13, flex: 1, minHeight: 0, overflow: 'hidden' },
+      }, sidebar, body)
+    }
+
+    // 工具调用行：自己从参数里拼标签，不靠模型填 description（DSH 不校验 required）。
+    function ModeToolRow(props) {
+      const { toolName, block } = props
+      const phase = props.phase || (block && block.phase) || (block && block.kind !== undefined ? 'result' : 'start')
+      const call = (block && block.call) || block || {}
+      const argsRaw = typeof call.argsRaw === 'string' ? call.argsRaw : ''
+      let parsed = null
+      try { parsed = argsRaw ? JSON.parse(argsRaw) : null } catch { parsed = null }
+
+      let label = ''
+      let detail = ''
+      if (toolName === 'capability') {
+        const action = parsed && typeof parsed.action === 'string' ? parsed.action : ''
+        const strList = (value) => Array.isArray(value)
+          ? value.filter(item => typeof item === 'string' && item !== '')
+          : (typeof value === 'string' && value !== '' ? [value] : [])
+        const inner = parsed && parsed.args && typeof parsed.args === 'object' ? parsed.args : {}
+        const callItems = Array.isArray(parsed && parsed.calls)
+          ? parsed.calls
+            .filter(item => item && typeof item.name === 'string' && item.name !== '')
+            .map(item => ({ name: item.name, args: item.args && typeof item.args === 'object' ? item.args : {} }))
+          : strList(parsed && parsed.name).map(name => ({ name, args: inner }))
+        const names = action === 'describe'
+          ? strList((parsed && parsed.names) || (parsed && parsed.name))
+          : callItems.map(item => item.name)
+        const tr = STR[useLang()]
+      const joined = names.length > 0 ? names.join(tr.listJoin) : '?'
+        const innerDesc = callItems.length === 1 && typeof callItems[0].args.description === 'string'
+          ? callItems[0].args.description.trim()
+          : ''
+        const desc = (parsed && typeof parsed.description === 'string' && parsed.description.trim()) || innerDesc
+        if (action === 'list') label = tr.cardList
+        else if (action === 'describe') label = fmt(tr.cardDescribe, { names: joined })
+        else if (action === 'call') label = `${fmt(tr.cardCall, { names: joined })}${desc ? ` · ${desc}` : ''}`
+        else label = desc || (phase === 'preparing' ? tr.statePreparing : 'capability')
+        if (action === 'call' && !desc) {
+          try { detail = JSON.stringify(Array.isArray(parsed && parsed.calls) ? parsed.calls : inner).slice(0, 200) } catch { detail = '' }
+        }
+      } else if (toolName === 'switch_mode') {
+        const mode = parsed && typeof parsed.mode === 'string' ? parsed.mode : ''
+        label = mode ? fmt(STR[useLang()].cardSwitch, { mode }) : STR[useLang()].cardQuery
+      } else {
+        label = STR[useLang()].cardReport
+      }
+
+      const settled = phase === 'result'
+      const output = settled && block && Array.isArray(block.content)
+        ? block.content.filter(part => part && part.type === 'text').map(part => part.text).join('\n')
+        : ''
+      const failed = settled && Boolean(block && (block.isError || block.error))
+      const tr2 = STR[useLang()]
+      const stateText = phase === 'preparing' ? '…' : phase === 'start' ? tr2.stateRunning : failed ? tr2.stateFailed : tr2.stateDone
+
+      return h('div', {
+        style: {
+          padding: '6px 10px', borderRadius: 8, border: `1px solid ${tok.border}`,
+          background: tok.bg, fontSize: 12, lineHeight: 1.6,
+        },
+      },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+        h('span', { style: { fontFamily: 'ui-monospace, monospace', color: tok.dim, flexShrink: 0 } }, toolName),
+        h('span', {
+          style: {
+            fontWeight: 500, flex: 1, minWidth: 0, overflow: 'hidden',
+            textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          },
+        }, label),
+        h('span', { style: { flexShrink: 0, fontSize: 11, color: failed ? '#e5484d' : tok.mute } }, stateText)),
+      detail && h('div', {
+        style: {
+          marginTop: 4, color: tok.dim, fontFamily: 'ui-monospace, monospace', fontSize: 11,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        },
+      }, detail),
+      output && h('pre', {
+        style: {
+          margin: '6px 0 0', padding: 8, borderRadius: 6, background: tok.bg2, color: tok.dim,
+          fontFamily: 'ui-monospace, monospace', fontSize: 11, lineHeight: 1.5,
+          whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 180, overflow: 'auto',
+        },
+      }, output))
+    }
+
+    // 宽屏独立浮层：挂在 shell.overlay，不再挤在设置弹窗里。
+    function ModeModal() {
+      const lang = useLang()
+      const t = STR[lang]
+      const [open, setOpen] = React.useState(false)
+      const [theme, setTheme] = React.useState({ color: '#e6e6e6', bg: '#18181b' })
+
+      React.useEffect(() => {
+        const onOpen = () => {
+          setTheme(readTheme(document.body))
+          setOpen(true)
+        }
+        const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+        window.addEventListener(OPEN_EVENT, onOpen)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          window.removeEventListener(OPEN_EVENT, onOpen)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [])
+
+      if (!open) return null
+      return h('div', {
+        onClick: (e) => { if (e.target === e.currentTarget) setOpen(false) },
+        style: {
+          position: 'fixed', inset: 0, zIndex: 9998, background: 'rgba(0,0,0,.52)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
+        },
+      },
+      h('div', {
+        style: {
+          width: 'min(1080px, 94vw)', height: 'min(84vh, 780px)',
+          background: theme.bg, color: theme.color,
+          border: `1px solid ${tok.border}`, borderRadius: 14,
+          boxShadow: '0 20px 60px rgba(0,0,0,.45)',
+          display: 'flex', flexDirection: 'column', overflow: 'hidden',
+        },
+      },
+      h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          padding: '12px 16px', borderBottom: `1px solid ${tok.border}`, flexShrink: 0,
+        },
+      },
+      h('div', { style: { fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 } },
+        h('span', null, '🎭'), h('span', null, t.title)),
+      h('button', {
+        type: 'button', onClick: () => setOpen(false),
+        style: {
+          width: 28, height: 28, borderRadius: 8, border: `1px solid ${tok.border}`,
+          background: 'transparent', color: tok.text, cursor: 'pointer', fontSize: 16, lineHeight: 1,
+        },
+      }, '×')),
+      h(Panel, null)))
+    }
+
+    // 设置页里只留一个入口按钮，点开走宽屏浮层。
+    function SettingsLauncher() {
+      const lang = useLang()
+      const t = STR[lang]
+      return h('div', { style: { padding: 16, display: 'flex', flexDirection: 'column', gap: 12, color: tok.text, fontSize: 13 } },
+        h('div', { style: { fontWeight: 600, fontSize: 15 } }, t.title),
+        h('div', { style: { color: tok.dim, lineHeight: 1.6 } }, t.settingsDesc),
+        h('div', null,
+          h('button', {
+            type: 'button', onClick: openEditorModal,
+            style: { ...pill(true), padding: '8px 16px', fontSize: 13 },
+          }, `🎭 ${t.openPanel}`)))
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left', id: 'majia-chip', order: 20,
+        }, Chip))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay', id: 'majia-overlay',
+        }, ModeModal))
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section', id: 'majia', order: 16, label: () => STR[useLang()].title,
+        }, SettingsLauncher))
+        // 自己渲染三个入口工具的调用行，避免默认行只显示「capability · call」。
+        for (const key of ['capability', 'switch_mode', 'context_report']) {
+          ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+            name: 'tool.call.toolview', key,
+          }, ModeToolRow))
+        }
+      },
+    }
+  },
+})

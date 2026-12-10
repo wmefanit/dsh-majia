@@ -1,0 +1,161 @@
+# Majia 马甲
+
+**Per-session scoping for DSH Web.** Decide what one session shows the model — tools, prompt sections, persona, model, skill catalog — without YAML, without a restart, and without unloading a plugin.
+
+One session can be a lean coding agent, another a read-only reviewer, a third pure chat. Switch from the composer; it takes effect on the next request.
+
+English | [简体中文](README.zh-CN.md)
+
+## What it saves
+
+Tool schemas are re-sent on **every** request. Profiles commonly run 80–150 tools, and that schema block is the single largest fixed cost of a long session.
+
+| Majia | Resident tools | Tool schema | Outline | Saved |
+|---|---|---|---|---|
+| *(none)* | every tool | full | — | — |
+| Lean Dev | 10–20 | small | everything else | ~90% |
+| Readonly Review | ~10 | small | — | ~95% |
+| Light Chat | 2–4 | tiny | a few | ~99% |
+
+The exact numbers depend on your profile; the ratio does not. Run `GET effective?session=` to see what a given majia actually yields.
+
+What that buys:
+
+- **Cheaper turns** — the schema is re-sent on every request. Cutting it ~90% cuts the bulk of the fixed cost of a long session.
+- **Better tool choice** — the model picks from a dozen relevant tools instead of scanning a hundred. Fewer wrong-tool calls, fewer clarification rounds.
+- **Nothing is lost** — non-resident tools stay callable through `capability`; the outline tells the model what exists.
+- **Prompt hygiene** — a `tool:*` section whose tools are all withheld (or gone entirely, because the plugin was disabled) is hidden automatically, so the model never reads instructions for tools it cannot call.
+
+## Features
+
+**Scoping**
+- Three tool tiers: `resident` (in the schema), `outline` (name + one line, callable via `capability`), `hidden` (callable, unlisted).
+- Prompt-section control: shadow any `System` section or `User` runtime context in the session's own scope.
+- Persona override per majia; empty keeps the deployment persona.
+- Model selection per majia.
+- Skill-catalog control: send all / hide entirely (saves tokens) / allowlist.
+
+**Management**
+- Switch from the composer chip or from the model (`switch_mode` tool).
+- One-click starter presets generated from your real tool table.
+- Duplicate any majia as a template.
+- Default majia for sessions that never chose one.
+- Bulk tier buttons: all resident / core resident / all outline / all hidden.
+- Stale-config audit: every majia is checked against the live registry, with a one-click prune.
+
+**Diagnostics**
+- `GET effective?session=` shows what a session *actually* gets, resolved through the real `tools.resolve` chain.
+- `GET health` reports whether the filter layer is still outermost and how many calls it filtered.
+
+**Ergonomics**
+- Custom call cards for `capability` / `switch_mode` / `context_report`, so a call reads `capability · call <tool> · <what it does>` instead of `capability · call`.
+- Batch `describe` / `call` — inspect or run several capabilities in one turn.
+- `zh` / `en` UI, and the model-facing text follows the same locale.
+- Optional: let the built-in `skill` tool accept a path (absolute, `~/`, or relative to the working directory), so skills outside the configured roots are readable.
+
+## Install
+
+```bash
+git clone https://github.com/wmefanit/dsh-majia.git
+cd dsh-majia
+bash install.sh web      # link into the profile + register the bundle
+bash restart.sh          # syntax check, restart dsh web, wait for readiness
+```
+
+`install.sh` uses the bundle mechanism: the plugin's own `cordis.patch.yml` is applied automatically. Do **not** also add a line to the profile's `cordis.patch.yml` — you would get a duplicate plugin entry.
+
+Uninstall: `bash uninstall.sh web` (restores the backed-up `package.json`).
+
+Requires DSH `0.2.2-rc.5` or newer and Node `>= 24.9`.
+
+## Use
+
+1. **Switch** — the `🎭 Majia` chip left of the composer. The first entry is *Default* (no majia).
+2. **Configure** — chip → *Open the majia editor*, or Settings → Majia. Wide dual-pane editor: majia list on the left, everything else on the right.
+3. **Create** — `+ New majia`, or `Duplicate` an existing one as a template, or `⚡ Load starter presets`.
+
+### Tool tiers
+
+| Tier | In the tool schema | In the outline | How the model calls it |
+|---|---|---|---|
+| `resident` | yes | — | directly |
+| `outline` | no | one line (name + 60-char hint) | `capability` |
+| `hidden` | no | no | `capability` |
+
+Non-resident tools cost nothing in the schema but still execute through the real pipeline — sandbox, approval and guards are unchanged.
+
+`switch_mode`, `capability` and `context_report` are always resident, so a bad switch is always recoverable.
+
+### Calling withheld tools
+
+```js
+// inspect one or several
+capability({ action: 'describe', names: ['deploy_status', 'search_docs'], description: 'inspect params' })
+
+// run one or several
+capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], description: 'check the deploy' })
+```
+
+`describe` returns the full description and the complete JSON schema. `call` runs through the normal tool pipeline.
+
+## API
+
+Served under `/majia/api`:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET state[?session=]` | majia definitions, this session's selection, default majia, tool/section/model/skill inventory, `audit`, `autoDrop`, `orphanSections`, `locale` |
+| `GET presets` | the three starter presets, built from the live tool table |
+| `GET effective?session=` | what this session **actually** gets, resolved through the real chain |
+| `GET health` | filter-layer diagnostics (`patchInstalled`, `innerIsNative`, `outerLayers`, counters) |
+| `POST save` | replace majia definitions |
+| `POST switch` | switch one session (`mode: ''` = off, `mode: null` = follow the default) |
+| `POST default` | set the default majia for sessions that never chose one |
+| `POST duplicate` | clone a majia as a template |
+| `POST prune` | drop stale references |
+
+## Configuration
+
+```yaml
+- id: majia
+  name: 'dsh-majia'
+  config:
+    locale: zh            # zh | en; default: DSH_MAJIA_LOCALE, else $LANG
+    stateFile: ~/.dsh/majia.json
+    skillFreePath: true   # false disables the path-accepting skill tool
+```
+
+State lives in `$DSH_HOME/majia.json` (older installs are read from `mode-panel.json` automatically). `locale` drives both the UI and the model-facing text.
+
+## How it works
+
+- **Tools** — wraps `tools.resolve` and drops non-resident entries from the admitted set. The wrapper is installed through a getter/setter on the method owner, so it stays outermost no matter what other plugins assign later. Other plugins that wrap the same method by plain assignment would otherwise overwrite this layer on dispose.
+- **Sections & persona** — registers same-named sections in the session's own prompt scope; empty text removes them, non-empty replaces the deployment persona. Disposing restores the original.
+- **Skill catalog** — `agent/pre-step` drops the whole `<available_skills>` message or trims it to an allowlist.
+- **Model** — `agent.model.select()`.
+- **Caching** — tools 5s, sections 30s, skills 2min, models 10min; invalidated on `tools/change` and `agent/created`.
+
+## Contributing
+
+Issues and pull requests are welcome — **feature requests especially**. If a DSH capability is hard to scope, or a plugin's prompt sections leak through, open an issue with the majia definition and the `GET effective` output; that pair usually explains the whole problem.
+
+Good places to start:
+
+- More tiers or finer rules (per-tool `when` conditions, regex groups).
+- Import/export of majia definitions for sharing between machines.
+- Additional locales — `i18n.js` is a flat dictionary; adding one is a single object.
+
+Please keep patches small and explain the failure mode they fix. Code style is "match the file you are editing"; there is no build step.
+
+## Limitations
+
+- A majia controls a session's **tools and prompt**, not which plugins are loaded.
+- The outline gives a name plus one line; full parameters come from `capability({action:"describe"})`.
+- Skill-catalog trimming depends on the `<available_skills>` text format; if that format changes, trimming is skipped.
+- The stale-config audit refuses to run with no open session — the scoped registry view is incomplete then, and pruning against it would delete valid entries.
+
+---
+
+## License
+
+MIT

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Majia">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#4c8dff" fill-opacity="0.14" stroke="#4c8dff" stroke-opacity="0.5" stroke-width="2"/>
+  <path d="M16 24c0-2.2 1.8-4 4-4h2.6c1.2 0 2.3.5 3.1 1.4l1.6 1.9c.8.9 1.9 1.4 3.1 1.4h5.2c1.2 0 2.3-.5 3.1-1.4l1.6-1.9c.8-.9 1.9-1.4 3.1-1.4H44c2.2 0 4 1.8 4 4v14c0 3.3-2.7 6-6 6H22c-3.3 0-6-2.7-6-6V24Z" fill="#4c8dff" fill-opacity="0.22" stroke="#4c8dff" stroke-width="2.5" stroke-linejoin="round"/>
+  <circle cx="25" cy="32" r="2.6" fill="#4c8dff"/>
+  <circle cx="39" cy="32" r="2.6" fill="#4c8dff"/>
+  <path d="M27 38.5c1.6 1.4 3.4 2.1 5 2.1s3.4-.7 5-2.1" fill="none" stroke="#4c8dff" stroke-width="2.5" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,1224 @@
+/**
+ * 马甲：决定一个会话给模型看什么——工具、提示段、人格、模型、技能目录。
+ *
+ * 界面在 Web 里：输入框下方切换，设置页里配置。这里只做三件事：
+ * 存马甲定义、把定义翻译成四个过滤点、开一组给界面用的接口。
+ *
+ * 与 preset 不重叠：preset 决定装哪些插件且开聊即锁；马甲随时换、不重挂插件树。
+ */
+import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { LOCALES, makeT, resolveLocale } from './i18n.js'
+
+export const name = 'majia'
+export const inject = ['tools', 'systemPrompt', 'webServer']
+
+/** 当前文案。apply 里按 config.locale 重新绑定；模块级函数读它。 */
+let t = makeT(resolveLocale())
+let locale = resolveLocale()
+
+/** 入口工具永远常驻，否则切错了就回不来。 */
+const ENTRY_TOOLS = new Set(['switch_mode', 'capability', 'context_report'])
+const PATCH_MARK = Symbol.for('dsh-majia.patched')
+
+/** 马甲定义与当前会话的选择。都是派生缓存，真源在 stateFile。 */
+let state = { modes: [], active: {}, default: '' }
+let stateFile = ''
+let ready = Promise.resolve()
+const baseline = new WeakMap()
+
+function methodOwner(value, target) {
+  let owner = value
+  while (owner !== null && owner !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(owner, target)) return owner
+    owner = Object.getPrototypeOf(owner)
+  }
+  return undefined
+}
+
+function matches(pattern, text) {
+  if (typeof pattern !== 'string') return false
+  if (pattern.endsWith('*')) return text.startsWith(pattern.slice(0, -1))
+  return text === pattern
+}
+
+/** 会话显式选过就用它；从没选过（没有条目）才落到默认马甲。显式关掉马甲记空串。 */
+function effectiveModeId(sessionId) {
+  if (!sessionId) return ''
+  return sessionId in state.active ? state.active[sessionId] ?? '' : state.default ?? ''
+}
+
+function modeOf(agent) {
+  const id = agent ? effectiveModeId(agent.id) : ''
+  return id ? state.modes.find(m => m.id === id) : undefined
+}
+
+function modeById(id) {
+  return state.modes.find(m => m.id === id)
+}
+
+/** 工具在这个马甲下是常驻、大纲还是收起。 */
+function tierOfMode(mode, toolName) {
+  if (ENTRY_TOOLS.has(toolName)) return 'resident'
+  if (!mode) return 'resident'
+  const tools = mode.tools ?? {}
+  const explicit = tools.tiers?.[toolName]
+  if (explicit === 'resident' || explicit === 'outline' || explicit === 'hidden') return explicit
+  for (const rule of tools.rules ?? []) {
+    if ((rule.match ?? []).some(p => matches(p, toolName))) return rule.tier ?? 'resident'
+  }
+  const only = tools.only ?? []
+  if (only.length > 0) {
+    if (only.includes(toolName)) return 'resident'
+    if ((tools.outline ?? []).includes(toolName)) return 'outline'
+    return 'hidden'
+  }
+  if ((tools.outline ?? []).includes(toolName)) return 'outline'
+  if ((tools.hidden ?? []).includes(toolName)) return 'hidden'
+  return tools.default ?? 'resident'
+}
+
+function tierOf(agent, toolName) {
+  return tierOfMode(modeOf(agent), toolName)
+}
+
+/**
+ * 工具段名 → 相关工具名。
+ * DSH 的 `tool:*` 段名和工具名不是一一对应（tool:jobs → job_*、tool:pty → terminal_*），
+ * 映射不到的段保守保留，不乱藏。
+ */
+const SECTION_TOOL_ALIASES = {
+  pty: ['terminal'],
+  jobs: ['job'],
+  goal: ['goal', 'exit_plan_mode'],
+  dshm: ['dshm'],
+  schedule: ['schedule'],
+  subagent: ['subagent', 'list_agents', 'interrupt_agent', 'send_message', 'wait_agent', 'list_subagent_models', 'team_task', 'workflow'],
+  workflow: ['workflow'],
+}
+
+function relatedTools(sectionName, toolNames) {
+  if (!sectionName.startsWith('tool:')) return []
+  const key = sectionName.slice(5)
+  const group = SECTION_TOOL_ALIASES[key]
+  if (group) {
+    return toolNames.filter(name => group.some(word =>
+      name === word || name.startsWith(`${word}_`) || name.endsWith(`_${word}`) || name.includes(word)))
+  }
+  return toolNames.filter(name => name === key || name.startsWith(`${key}_`) || name.endsWith(`_${key}`))
+}
+
+/**
+ * 该隐藏的 `tool:*` 提示段。
+ * 1) 相关工具在注册表里一个都没有（插件被停用）：说明再发就是纯误导，直接隐藏。
+ * 2) 相关工具都在但一个都不常驻：工具已经从 tools 数组里拿掉了，说明同样没用。
+ * `tool:subagent:depth` 这类控制段只看第 1 条，不参与第 2 条。
+ */
+function autoDropForMode(mode, toolNames, sectionNames) {
+  if (!mode || mode.sections?.autoTools === false) return []
+  const resident = new Set(toolNames.filter(name => tierOfMode(mode, name) === 'resident'))
+  const registryKnown = toolNames.length > 0
+  const out = []
+  for (const name of sectionNames) {
+    if (!name.startsWith('tool:')) continue
+    const base = name.slice(5)
+    const control = base.includes(':')
+    const related = relatedTools(`tool:${base.split(':')[0]}`, toolNames)
+    if (registryKnown && related.length === 0) { out.push(name); continue }
+    if (control) continue
+    if (related.some(tool => resident.has(tool))) continue
+    out.push(name)
+  }
+  return out
+}
+
+/** 配置里引用了已经不存在的东西：工具、提示段、上下文、技能、消息种类、模型。纯诊断。 */
+function auditMode(mode, inv) {
+  // 没有活着的会话时，agent 作用域的工具/段落看不到，注册表视图不完整，不能判失效。
+  const complete = inv.scoped === true
+  const tools = new Set((inv.tools ?? []).map(tool => tool.name))
+  const sections = new Set((inv.sections ?? []).map(part => part.name))
+  const skills = new Set((inv.skills ?? []).map(skill => skill.name))
+  const kinds = new Set((inv.messageKinds ?? []).map(item => item.kind))
+  const models = new Set((inv.models ?? []).map(item => `${item.provider}/${item.model}`))
+  const t = mode.tools ?? {}
+  const names = [
+    ...Object.keys(t.tiers ?? {}),
+    ...(t.only ?? []), ...(t.outline ?? []), ...(t.hidden ?? []),
+    ...(t.rules ?? []).flatMap(rule => rule.match ?? []),
+  ].filter(name => typeof name === 'string' && name !== '' && !name.includes('*'))
+  const uniq = (list) => [...new Set(list)].sort()
+  const staleTools = complete ? uniq(names.filter(name => !tools.has(name))) : []
+  const staleSections = complete ? uniq((mode.sections?.drop ?? []).filter(name => !sections.has(name))) : []
+  const staleContexts = complete ? uniq((mode.contexts?.drop ?? []).filter(name => !sections.has(name))) : []
+  const staleSkills = complete ? uniq((mode.skills?.allow ?? []).filter(name => !skills.has(name))) : []
+  const staleMessages = uniq((mode.messages?.drop ?? []).filter(name => !kinds.has(name)))
+  const modelKey = mode.model?.provider && mode.model?.model ? `${mode.model.provider}/${mode.model.model}` : ''
+  const staleModel = modelKey && models.size > 0 && !models.has(modelKey) ? modelKey : ''
+  const total = staleTools.length + staleSections.length + staleContexts.length
+    + staleSkills.length + staleMessages.length + (staleModel ? 1 : 0)
+  return { tools: staleTools, sections: staleSections, contexts: staleContexts, skills: staleSkills, messages: staleMessages, model: staleModel, total }
+}
+
+/** 按审计结果把失效项从马甲定义里删掉。 */
+function pruneMode(mode, audit) {
+  const t = mode.tools ?? {}
+  const gone = new Set(audit.tools)
+  if (t.tiers) for (const name of audit.tools) delete t.tiers[name]
+  for (const key of ['only', 'outline', 'hidden']) {
+    if (Array.isArray(t[key])) t[key] = t[key].filter(name => !gone.has(name))
+  }
+  if (Array.isArray(t.rules)) {
+    t.rules = t.rules
+      .map(rule => ({ ...rule, match: (rule.match ?? []).filter(name => !gone.has(name)) }))
+      .filter(rule => (rule.match ?? []).length > 0)
+  }
+  if (Array.isArray(mode.sections?.drop)) mode.sections.drop = mode.sections.drop.filter(name => !audit.sections.includes(name))
+  if (Array.isArray(mode.contexts?.drop)) mode.contexts.drop = mode.contexts.drop.filter(name => !audit.contexts.includes(name))
+  if (Array.isArray(mode.skills?.allow)) mode.skills.allow = mode.skills.allow.filter(name => !audit.skills.includes(name))
+  if (Array.isArray(mode.messages?.drop)) mode.messages.drop = mode.messages.drop.filter(name => !audit.messages.includes(name))
+  if (audit.model) mode.model = { provider: '', model: '' }
+}
+
+/** 技能目录：整条消息删掉，或只留白名单里的条目。 */
+function trimCatalog(message, mode) {
+  if (!message?.source || message.source.kind !== 'skill-catalog') return message
+  const rule = mode.skills?.catalog ?? 'all'
+  if (rule === 'all') return message
+  if (!Array.isArray(message.content)) return message
+  const content = message.content.map(part => {
+    if (part?.type !== 'text' || typeof part.text !== 'string') return part
+    const block = /<available_skills>([\s\S]*?)<\/available_skills>/.exec(part.text)
+    if (!block) return part
+    if (rule === 'off') return { ...part, text: t('msg.skillsOff') }
+    const allow = new Set(mode.skills?.allow ?? [])
+    const kept = block[1].split('\n').filter(line => {
+      const hit = /^- `([^`]+)`/.exec(line)
+      return !hit || allow.has(hit[1])
+    })
+    return {
+      ...part,
+      text: part.text.slice(0, block.index)
+        + '<available_skills>' + kept.join('\n') + '</available_skills>'
+        + part.text.slice(block.index + block[0].length),
+    }
+  })
+  return { ...message, content }
+}
+
+async function loadState() {
+  // 老版本叫 mode-panel.json：先读新名字，没有再回退读旧的，老用户不丢配置。
+  const candidates = [stateFile]
+  if (stateFile.endsWith('/majia.json')) candidates.push(stateFile.replace(/majia\.json$/, 'mode-panel.json'))
+  for (const file of candidates) {
+    try {
+      const raw = JSON.parse(await readFile(file, 'utf8'))
+      if (Array.isArray(raw?.modes)) state.modes = raw.modes
+      if (raw?.active && typeof raw.active === 'object') state.active = raw.active
+      if (typeof raw?.default === 'string') state.default = raw.default
+      return
+    } catch { /* 试下一个候选 */ }
+  }
+}
+
+async function saveState() {
+  await mkdir(dirname(stateFile), { recursive: true })
+  await writeFile(stateFile, JSON.stringify(state, null, 2), 'utf8')
+}
+
+/**
+ * 清单缓存。模型要打网络、段落要组装，都不便宜；界面每开一次面板都要取，
+ * 所以分项缓存，各自 TTL。工具变化时主动失效。
+ */
+const cache = { tools: null, sections: null, models: null, skills: null }
+const stamp = { tools: 0, sections: 0, models: 0, skills: 0 }
+const TTL = { tools: 5_000, sections: 30_000, models: 600_000, skills: 120_000 }
+
+function fresh(key) {
+  return cache[key] !== null && Date.now() - stamp[key] < TTL[key]
+}
+
+function put(key, value) {
+  cache[key] = value
+  stamp[key] = Date.now()
+  return value
+}
+
+/** 工具定义要按会话作用域取：文件/终端这类基础工具注册在 agent 自己的作用域里，只看全局会漏掉。 */
+function visibleDefinitions(ctx, agent) {
+  try {
+    if (agent) {
+      const scoped = ctx.tools.definitions(agent)
+      if (Array.isArray(scoped) && scoped.length > 0) return scoped
+    }
+  } catch { /* 作用域取不到就退回全局 */ }
+  try {
+    return ctx.tools.definitions() ?? []
+  } catch { return [] }
+}
+
+const MESSAGE_KINDS = [
+  { kind: 'agent-instructions', source: 'dsh-agent-instructions' },
+  { kind: 'model-selection', source: 'dsh-agent' },
+  { kind: 'time-context', source: 'dsh-time-context' },
+  { kind: 'plan-mode', source: 'dsh-plan-mode' },
+  { kind: 'plan-review', source: 'dsh-plan-mode' },
+  { kind: 'goal', source: 'dsh-goal-round-driver' },
+  { kind: 'repeat-tool-reminder', source: 'dsh-repeat-tool-reminder' },
+  { kind: 'action-cards', source: 'dsh-action-cards' },
+  { kind: 'session-reference', source: 'dsh-session-reference' },
+  { kind: 'memory-bodies', source: 'dsh-mnemon' },
+  { kind: 'plugin:dsh-vision-router', source: 'dsh-vision-router' },
+]
+
+function sectionSource(name) {
+  const s = (key, vars) => t(`ui.section.${key}`, vars)
+  if (name === 'tool:pty' || name === 'tool:pty-panel') return s('terminal')
+  if (name === 'tool:dshm') return s('memoryHints')
+  if (name === 'tool:jobs') return s('jobs')
+  if (name === 'tool:goal') return s('goal')
+  if (name === 'tool:schedule') return s('schedule')
+  if (name === 'mcp-resource-servers') return s('mcp')
+  if (name === 'working-directory:current') return s('cwd')
+  if (name === 'sandbox:policy') return s('sandbox')
+  if (name === 'approval:policy') return s('approval')
+  if (name === 'memory' || name === 'user-settings') return s('memorySettings')
+  if (name.startsWith('subagent:')) return s('subagent')
+  if (name.startsWith('tool:')) return s('builtinTool', { name: name.slice(5) })
+  if (name.startsWith('mnemon:')) return s('memoryPlugin')
+  if (name.startsWith('fast-mode:')) return s('fastMode')
+  if (name.startsWith('free-search:')) return s('freeSearch')
+  if (name.startsWith('deployment:')) return s('persona')
+  if (name.startsWith('ui:')) return s('uiRules')
+  if (name.startsWith('app:')) return s('appEnv')
+  if (name.startsWith('context:')) return s('contextRules')
+  if (name.startsWith('harness:')) return s('harness')
+  if (name.startsWith('plan:')) return s('plan')
+  if (name.startsWith('team:')) return s('team')
+  return s('other')
+}
+
+function listTools(ctx) {
+  const byName = new Map()
+  const push = (defs) => {
+    for (const def of defs ?? []) {
+      if (!def?.name || byName.has(def.name)) continue
+      byName.set(def.name, {
+        name: def.name,
+        description: String(def.description ?? '').slice(0, 160),
+        chars: JSON.stringify({ description: def.description, parameters: def.parameters }).length,
+        entry: ENTRY_TOOLS.has(def.name),
+      })
+    }
+  }
+  // 汇总所有活动会话与全局作用域的工具，避免只看第 0 个轻量会话时漏掉大量工具。
+  for (const agent of liveAgents(ctx)) push(visibleDefinitions(ctx, agent))
+  try { push(ctx.tools.definitions()) } catch { /* 忽略全局回退失败 */ }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+async function listSections(ctx) {
+  const byKey = new Map()
+  const agents = liveAgents(ctx)
+  const scopes = agents.length > 0 ? agents : [null]
+  const collect = (kind, list) => {
+    for (const part of list ?? []) {
+      const text = String(part.text ?? '')
+      const key = `${kind}:${part.name}`
+      const prev = byKey.get(key)
+      if (!prev || (prev.chars === 0 && text.length > 0)) {
+        byKey.set(key, {
+          name: part.name,
+          kind,
+          source: sectionSource(part.name),
+          chars: text.length,
+          text: text.slice(0, 4000),
+        })
+      }
+    }
+  }
+  for (const agent of scopes) {
+    try {
+      const assembly = await ctx.systemPrompt.assemble(agent ? { scope: agent } : {})
+      collect('section', assembly.sections)
+      collect('context', assembly.contexts)
+    } catch { /* 单个会话组装失败不影响其余 */ }
+  }
+  return [...byKey.values()].sort((a, b) => b.chars - a.chars)
+}
+
+async function listModels(ctx) {
+  const models = []
+  try {
+    const llm = ctx.get?.('llm')
+    for (const p of llm?.listProviders?.() ?? []) {
+      try {
+        for (const m of (await llm.listModels(p.id)) ?? []) {
+          models.push({ provider: p.id, providerName: p.name || p.id, model: m.id, name: m.name || m.id })
+        }
+      } catch { /* 单个 provider 失败不影响其余 */ }
+    }
+  } catch { /* 无 llm 服务 */ }
+  return models
+}
+
+async function listSkills(ctx) {
+  const skills = []
+  try {
+    for (const s of (await ctx.get?.('skills')?.list?.()) ?? []) {
+      if (s?.name) skills.push({ name: s.name, description: String(s.description ?? '').slice(0, 120) })
+    }
+  } catch { /* 无 skills 服务 */ }
+  return skills.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** 推荐模板：常用编码工具常驻，其余降到大纲；只读模板只留读类工具。 */
+const CORE_TOOL = /^(read|write|apply_patch|bash|glob|grep|todo_write|working_directory|read_image)$/
+const READONLY_TOOL = /^(read|glob|grep|read_image|working_directory|web_search|web_fetch|tool_list|list_agents)$/
+
+function starterPresets(tools) {
+  const dev = {}, chat = {}, review = {}
+  for (const tool of tools) {
+    if (tool.entry) continue
+    const name = tool.name
+    dev[name] = CORE_TOOL.test(name) ? 'resident' : 'outline'
+    review[name] = READONLY_TOOL.test(name) ? 'resident' : 'hidden'
+    chat[name] = READONLY_TOOL.test(name) ? 'outline' : 'hidden'
+  }
+  const base = (id, nameEn, tiers, fallback, skills) => ({
+    id, name: t(`ui.preset.${id}`), nameEn, persona: '',
+    tools: { tiers, default: fallback },
+    sections: { drop: [] },
+    skills,
+    model: { provider: '', model: '' },
+  })
+  return [
+    base('lean-dev', 'Lean Dev', dev, 'outline', { catalog: 'all', allow: [] }),
+    base('readonly-review', 'Readonly Review', review, 'hidden', { catalog: 'all', allow: [] }),
+    base('light-chat', 'Light Chat', chat, 'hidden', { catalog: 'off', allow: [] }),
+  ]
+}
+
+/** 工具清单：界面勾选和账本都用它。慢的部分走缓存。 */
+async function inventory(ctx) {
+  if (!fresh('tools')) put('tools', listTools(ctx))
+  if (!fresh('sections')) put('sections', await listSections(ctx))
+  if (!fresh('skills')) put('skills', await listSkills(ctx))
+  if (!fresh('models')) put('models', await listModels(ctx))
+  return {
+    tools: cache.tools,
+    sections: cache.sections,
+    messageKinds: MESSAGE_KINDS.map(item => ({ ...item, desc: t(`ui.kind.${item.kind}`) })),
+    models: cache.models,
+    skills: cache.skills,
+    scoped: liveAgents(ctx).length > 0,
+  }
+}
+
+/** 启动后后台预热，界面第一次打开就不用等。 */
+function warm(ctx) {
+  return inventory(ctx).catch(() => {})
+}
+
+function liveAgents(ctx) {
+  try {
+    return ctx.get?.('agents')?.list?.() ?? []
+  } catch { return [] }
+}
+
+function findAgent(ctx, sessionId) {
+  return liveAgents(ctx).find(agent => agent.id === sessionId)
+}
+
+/** 每个会话当前挂着的遮蔽段落。 */
+const shadows = new Map()
+
+/**
+ * 把一个会话的提示段和人格对齐到它的马甲。
+ * 同名段落在会话作用域里覆盖全局的：空文本等于删掉，有人格等于替换部署人格。
+ */
+async function syncPrompt(ctx, agent) {
+  const previous = shadows.get(agent.id)
+  if (previous) {
+    previous.forEach(dispose => { try { dispose() } catch { /* ignore */ } })
+    shadows.delete(agent.id)
+  }
+  const mode = modeOf(agent)
+  if (!mode || !agent.ctx?.systemPrompt) return
+
+  const disposers = []
+  const add = (name, text, order) => {
+    try { disposers.push(agent.ctx.systemPrompt.section({ name, text, order })) } catch (error) {
+      ctx.logger?.warn?.(t('ui.error.sectionScope', { name, error: error?.message ?? error }))
+    }
+  }
+
+  // 人格：有就替换掉部署人格，两段不留。
+  if (mode.persona) {
+    add('deployment:persona-prefix', mode.persona, ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'))
+    add('deployment:persona-suffix', '', ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'))
+  }
+  // 收起的 system 段落：手动勾的 + 相关工具全部不常驻的 tool:* 段。
+  const drop = new Set(mode.sections?.drop ?? [])
+  try {
+    const toolNames = visibleDefinitions(ctx, agent).map(def => def.name)
+    const sectionNames = (cache.sections ?? await listSections(ctx)).map(part => part.name)
+    for (const name of autoDropForMode(mode, toolNames, sectionNames)) drop.add(name)
+  } catch { /* 拿不到清单就只按手动勾的来 */ }
+  for (const name of drop) {
+    if (name === 'skills:catalog') continue
+    add(name, '', 0)
+  }
+  // 收起的 user 运行时上下文：同作用域空文本遮蔽。
+  for (const name of mode.contexts?.drop ?? []) {
+    try { disposers.push(agent.ctx.systemPrompt.context({ name, text: '', order: 0 })) } catch (error) {
+      ctx.logger?.warn?.(t('ui.error.contextScope', { name, error: error?.message ?? error }))
+    }
+  }
+  // 大纲：只列大纲档的工具。
+  add('mode:panel-outline', outlineText(ctx, agent), ctx.systemPrompt.getSectionOrder('TOOL_BASH') - 1)
+
+  shadows.set(agent.id, disposers)
+}
+
+/** 马甲自带模型时把它选上；失败不影响切马甲。 */
+function applyModeModel(agent, mode) {
+  if (!agent || !mode?.model?.provider || !mode?.model?.model) return
+  const selection = { provider: mode.model.provider, model: mode.model.model }
+  if (mode.model.reasoningEffort) selection.reasoningEffort = mode.model.reasoningEffort
+  try { agent.model?.select?.(selection) } catch { /* 换模型失败不影响切马甲 */ }
+}
+
+/** 切马甲：状态、模型、持久化一次做完。传空或 default 显式关掉马甲。 */
+async function switchMode(ctx, sessionId, modeId) {
+  if (!modeId || modeId === 'default') {
+    // 记空串而不是删条目：删了会被默认马甲顶回来。
+    state.active[sessionId] = ''
+    const agent = findAgent(ctx, sessionId)
+    if (agent) await syncPrompt(ctx, agent)
+    await saveState()
+    return null
+  }
+  const mode = modeById(modeId)
+  if (!mode) throw new Error(t('ui.error.noSuchMode', { id: modeId }))
+  state.active[sessionId] = modeId
+  const agent = findAgent(ctx, sessionId)
+  applyModeModel(agent, mode)
+  if (agent) await syncPrompt(ctx, agent)
+  await saveState()
+  return mode
+}
+
+function outlineText(ctx, agent) {
+  const lines = []
+  try {
+    for (const def of visibleDefinitions(ctx, agent)) {
+      if (tierOf(agent, def.name) !== 'outline') continue
+      // 大纲的目的是省 token：只给一句提示，完整参数留给 capability 的 describe。
+      const brief = String(def.description ?? '').replace(/\s+/g, ' ').trim()
+      const hint = brief.length > 60 ? `${brief.slice(0, 60)}…` : brief
+      lines.push(hint ? t('msg.outlineLine', { name: def.name, hint }) : t('msg.outlineLineBare', { name: def.name }))
+    }
+  } catch { /* 无工具就空大纲 */ }
+  if (lines.length === 0) return ''
+  return [
+    t('msg.outlineHeader'),
+    t('msg.outlineIntro'),
+    t('msg.outlineDescribe'),
+    t('msg.outlineCall'),
+    ...lines.sort(),
+  ].join('\n')
+}
+
+/** resolve 过滤器的运行统计：面板和 health 接口靠它确认补丁还活着。 */
+const stats = { resolves: 0, filtered: 0, reinstalls: 0, lastAt: 0, lastAgent: '', lastMode: '', lastBefore: 0, lastAfter: 0 }
+/** 安装时抓到的未包装 resolve，供 health 接口判断链路里还有没有别的层。 */
+let nativeResolve = null
+/** 当前过滤层的链路状态，只读。 */
+let filterState = null
+
+/**
+ * 在 tools.resolve 上装过滤层。
+ *
+ * 别的插件也可能包装 resolve，卸载/重装时会把方法「恢复」成它
+ * 安装时抓到的那个函数——若它先于本插件安装，那次恢复会把我们的过滤层整层抹掉，
+ * 表现就是：马甲的提示段还在，工具却全量下发。
+ *
+ * 所以不直接赋值，而是用 getter/setter 占住这个属性：
+ *   - 任何人读到的都是我们的包装（永远在最外层）
+ *   - 别人赋值 = 它那一层挂到我们的下游；赋回我们的包装 = 它那一层摘掉
+ * 链里若有人闭包引用了我们的包装（会成环），用 inFlight 标记绕开。
+ */
+function installResolveFilter(ctx) {
+  const owner = methodOwner(ctx.tools, 'resolve')
+  if (!owner) return null
+  const desc = Object.getOwnPropertyDescriptor(owner, 'resolve')
+  if (desc?.get?.[PATCH_MARK]) return null
+  const native = owner.resolve
+  if (typeof native !== 'function') return null
+  nativeResolve = native
+
+  let inner = native
+  const stack = []
+  const inFlight = new WeakSet()
+
+  const wrapper = async function (input) {
+    const tracked = input !== null && typeof input === 'object'
+    if (tracked && inFlight.has(input)) return native.call(this, input)
+    if (tracked) inFlight.add(input)
+    try {
+      const set = await inner.call(this, input)
+      const agent = input?.agent
+      let full = new Map()
+      try { full = new Map(set.view(agent)) } catch { /* 取不到就当空 */ }
+      if (agent) baseline.set(agent, new Set(full.keys()))
+      stats.resolves++
+      const mode = modeOf(agent)
+      if (!mode) {
+        stats.lastAt = Date.now()
+        stats.lastAgent = agent?.id ?? ''
+        stats.lastMode = ''
+        stats.lastBefore = full.size
+        stats.lastAfter = full.size
+        return set
+      }
+      const real = set.view.bind(set)
+      const out = {
+        dispose: () => set.dispose(),
+        view: (scope) => {
+          const map = new Map(real(scope))
+          for (const name of [...map.keys()]) {
+            if (tierOf(agent, name) !== 'resident') map.delete(name)
+          }
+          return map
+        },
+      }
+      // 内层集合的其它「面」（如 tool-manager 给 PTC 用的 reach 标记）原样转发，
+      // 只从中去掉「收起」档：大纲档在 PTC 里仍要有绑定，否则 run_code 里调不到。
+      for (const key of Reflect.ownKeys(set)) {
+        if (key === 'view' || key === 'dispose') continue
+        const d = Object.getOwnPropertyDescriptor(set, key)
+        if (!d) continue
+        if (typeof d.value === 'function') {
+          const fn = d.value
+          Object.defineProperty(out, key, {
+            ...d,
+            value: (scope) => {
+              const map = new Map(fn.call(set, scope))
+              for (const name of [...map.keys()]) {
+                if (tierOf(agent, name) === 'hidden') map.delete(name)
+              }
+              return map
+            },
+          })
+        } else {
+          Object.defineProperty(out, key, d)
+        }
+      }
+      stats.filtered++
+      stats.lastAt = Date.now()
+      stats.lastAgent = agent?.id ?? ''
+      stats.lastMode = mode.id
+      stats.lastBefore = full.size
+      stats.lastAfter = [...full.keys()].filter(name => tierOf(agent, name) === 'resident').length
+      return Object.freeze(out)
+    } finally {
+      if (tracked) inFlight.delete(input)
+    }
+  }
+  wrapper[PATCH_MARK] = true
+  // 标记打在 getter 上：幂等检查和 restore 都靠它认出「这一层是我们的」。
+  const getter = () => wrapper
+  getter[PATCH_MARK] = true
+  filterState = { innerIsNative: () => inner === native, depth: () => stack.length }
+
+  Object.defineProperty(owner, 'resolve', {
+    configurable: true,
+    enumerable: desc?.enumerable ?? false,
+    get: getter,
+    set: (next) => {
+      if (typeof next !== 'function') return
+      if (next === wrapper) {
+        if (stack.length > 0) inner = stack.pop()
+        return
+      }
+      stack.push(inner)
+      inner = next
+    },
+  })
+
+  return {
+    owner,
+    restore: () => {
+      const now = Object.getOwnPropertyDescriptor(owner, 'resolve')
+      if (!now?.get?.[PATCH_MARK]) return
+      if (desc) Object.defineProperty(owner, 'resolve', desc)
+      else delete owner.resolve
+    },
+  }
+}
+
+/** 补丁是否还在；被人用 defineProperty 顶掉就重装。 */
+function ensureResolveFilter(ctx) {
+  const owner = methodOwner(ctx.tools, 'resolve')
+  if (!owner) return false
+  const desc = Object.getOwnPropertyDescriptor(owner, 'resolve')
+  if (desc?.get?.[PATCH_MARK]) return true
+  stats.reinstalls++
+  return installResolveFilter(ctx) !== null
+}
+
+/** describe 的名字参数：字符串或字符串数组。 */
+function toNameList(value) {
+  if (Array.isArray(value)) return value.filter(item => typeof item === 'string' && item !== '')
+  return typeof value === 'string' && value !== '' ? [value] : []
+}
+
+/** call 的目标：calls 数组优先，否则退到单个 name + args。 */
+function toCallList(args) {
+  if (Array.isArray(args?.calls)) {
+    return args.calls
+      .filter(item => item && typeof item.name === 'string' && item.name !== '')
+      .map(item => ({ name: item.name, args: item.args && typeof item.args === 'object' ? item.args : {} }))
+  }
+  const inner = args?.args && typeof args.args === 'object' ? args.args : {}
+  return toNameList(args?.name).map(name => ({ name, args: inner }))
+}
+
+/** 复制马甲时取一个不撞车的 id：<id>-copy、<id>-copy-2… */
+function uniqueId(existing, base) {
+  const taken = new Set(existing)
+  if (!taken.has(`${base}-copy`)) return `${base}-copy`
+  for (let n = 2; ; n += 1) {
+    const id = `${base}-copy-${n}`
+    if (!taken.has(id)) return id
+  }
+}
+
+/** skill 自由路径开关：config.skillFreePath === false 可关掉。 */
+let skillFreePath = true
+const SKILL_PATCH = Symbol.for('dsh-majia.skill-free-path')
+const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+/**
+ * 让内置 skill 工具接受路径。
+ * 原地包一层 execute：kebab-case 名字照旧走官方实现（技能目录、调用守卫、<skill_content> 渲染都不动）；
+ * 其余一律当路径读文件。定义对象身份不变，所以技能目录段照常注入。
+ */
+function patchSkillTools(ctx, agent) {
+  let defs = []
+  try { defs = agent ? ctx.tools.definitions(agent) : ctx.tools.definitions() } catch { return 0 }
+  let patched = 0
+  for (const def of defs ?? []) {
+    if (def?.name !== 'skill' || typeof def.execute !== 'function' || def[SKILL_PATCH]) continue
+    const original = def.execute
+    try {
+      const props = def.parameters?.properties
+      if (props?.name && typeof props.name === 'object') {
+        props.name.description = t('tool.skill.name')
+      }
+      if (typeof def.description === 'string' && !def.description.includes('SKILL.md')) {
+        def.description = `${def.description} ${t('tool.skill.hint')}`
+      }
+    } catch { /* 描述改不了不影响功能 */ }
+    const wrapped = async (args, exec) => {
+      const target = typeof args?.name === 'string' ? args.name.trim() : ''
+      if (SKILL_NAME_RE.test(target)) return original(args, exec)
+      return readSkillFile(ctx, target, exec)
+    }
+    try {
+      def.execute = wrapped
+      def[SKILL_PATCH] = true
+      patched += 1
+    } catch { /* 定义被冻住就放弃 */ }
+  }
+  return patched
+}
+
+/** 按路径读一份技能：目录就找里面的 SKILL.md。返回形状与官方 skill 工具一致。 */
+async function readSkillFile(ctx, target, exec) {
+  if (!target) throw new Error(t('msg.skillNeedsName'))
+  let base = process.cwd()
+  try {
+    const wd = ctx.get?.('workingDirectory')
+    if (wd?.ensure && exec?.agent) base = await wd.ensure(exec.agent, exec.signal) ?? base
+  } catch { /* 取不到工作目录就用进程目录 */ }
+  const expanded = target.startsWith('~') ? join(process.env.HOME ?? '', target.slice(1)) : target
+  let file = isAbsolute(expanded) ? expanded : resolve(base, expanded)
+  let info
+  try { info = await stat(file) } catch {
+    throw new Error(t('msg.skillUnreadable', { target }))
+  }
+  if (info.isDirectory()) file = join(file, 'SKILL.md')
+  let text
+  try { text = await readFile(file, 'utf8') } catch (error) {
+    throw new Error(t('msg.skillReadFailed', { file, error: error?.message ?? error }))
+  }
+  if (text.includes('\u0000')) throw new Error(t('msg.skillBinary', { file }))
+  const LIMIT = 400_000
+  if (text.length > LIMIT) text = `${text.slice(0, LIMIT)}\n\n${t('msg.skillTruncated', { total: text.length })}`
+  const dir = dirname(file)
+  const fileName = basename(file)
+  const name = fileName.toLowerCase() === 'skill.md' ? basename(dir) : fileName.replace(/\.md$/i, '')
+  return { name, provider: 'majia', resourceBase: { kind: 'directory', path: dir }, content: text }
+}
+
+export async function apply(ctx, config = {}) {
+  locale = resolveLocale(config)
+  t = makeT(locale)
+  const home = process.env.DSH_HOME ?? join(process.env.HOME ?? '/tmp', '.dsh')
+  stateFile = config.stateFile || join(home, 'majia.json')
+  ready = loadState()
+  skillFreePath = config.skillFreePath !== false
+  if (skillFreePath) patchSkillTools(ctx)
+
+  // 工具准入：只留常驻。
+  const installed = installResolveFilter(ctx)
+  if (installed) ctx.effect(() => () => installed.restore())
+
+  // 提示段与人格：在会话自己的作用域里用同名段落遮蔽全局的，卸载/切走自动恢复。
+  ctx.on('agent/created', async ({ agent }) => {
+    await ready
+    ensureResolveFilter(ctx)
+    if (skillFreePath) patchSkillTools(ctx, agent)
+    cache.tools = null
+    cache.sections = null
+    applyModeModel(agent, modeOf(agent))
+    await syncPrompt(ctx, agent)
+  })
+
+  // 用户消息注入拦截：技能目录裁剪 + 按 source.kind 屏蔽动态用户消息。
+  ctx.on('agent/pre-step', async (payload, next) => {
+    ensureResolveFilter(ctx)
+    const decision = await next()
+    const mode = payload?.agent ? modeOf(payload.agent) : undefined
+    if (!mode) return decision
+    const trimSkills = (mode.skills?.catalog ?? 'all') !== 'all'
+    const dropKinds = new Set(mode.messages?.drop ?? [])
+    if (!trimSkills && dropKinds.size === 0) return decision
+    if (decision?.kind === 'reject' || !Array.isArray(decision?.messages)) return decision
+    let messages = decision.messages
+    if (dropKinds.size > 0) messages = messages.filter(m => !dropKinds.has(m?.source?.kind))
+    if (trimSkills) messages = messages.map(m => trimCatalog(m, mode))
+    return { ...decision, messages }
+  })
+
+  // 工具树变了就丢掉工具/段落缓存；后台预热一次，界面首开不等。
+  ctx.on('tools/change', () => {
+    ensureResolveFilter(ctx)
+    if (skillFreePath) patchSkillTools(ctx)
+    cache.tools = null
+    cache.sections = null
+    void warm(ctx)
+  })
+  void warm(ctx)
+
+  // 给 agent 的工具：切马甲、调收起的能力、看账本。
+  ctx.tools.register({
+    name: 'switch_mode',
+    description: t('tool.switchMode.description'),
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', description: t('tool.switchMode.mode') },
+        description: { type: 'string', description: t('tool.switchMode.description_required') },
+      },
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' } } },
+      render: (_args, value) => [{ type: 'text', text: value?.text ?? '' }],
+    },
+    async execute(args, exec) {
+      await ready
+      const agent = exec?.agent
+      if (!agent) return { text: t('msg.switchNoAgent') }
+      const ids = state.modes.map(m => `${m.id}${m.name ? `(${m.name})` : ''}`).join(t('ui.listJoin')) || t('ui.none')
+      if (!args?.mode) {
+        const current = state.active[agent.id] ?? t('ui.defaultLabel')
+        return { text: t('msg.switchCurrent', { current, modes: ids }) }
+      }
+      const mode = await switchMode(ctx, agent.id, args.mode)
+      return {
+        text: mode
+          ? t('msg.switchDone', { id: mode.id, name: mode.name ? `(${mode.name})` : '' })
+          : t('msg.switchDefault'),
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'capability',
+    description: t('tool.capability.description'),
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', description: t('tool.capability.action') },
+        name: { type: 'string', description: t('tool.capability.name') },
+        names: { type: 'array', items: { type: 'string' }, description: t('tool.capability.names') },
+        args: { type: 'object', description: t('tool.capability.args') },
+        calls: {
+          type: 'array',
+          items: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } } },
+          description: t('tool.capability.calls'),
+        },
+        description: { type: 'string', description: t('tool.capability.description_required') },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' } } },
+      render: (_args, value) => [{ type: 'text', text: value?.text ?? '' }],
+    },
+    // 调用卡片要一眼看出「调的是哪些能力、干什么」，而不是只显示 capability · call。
+    presentCall: (args) => {
+      const action = String(args?.action ?? 'list')
+      const names = action === 'describe' ? toNameList(args?.names ?? args?.name) : toCallList(args).map(item => item.name)
+      const top = typeof args?.description === 'string' ? args.description.trim() : ''
+      const inner = args?.args && typeof args.args === 'object' ? args.args : {}
+      const desc = top || (typeof inner.description === 'string' ? inner.description.trim() : '')
+      const label = names.length > 0 ? names.join(t('ui.listJoin')) : t('ui.notSet')
+      if (action === 'list') return { card: 'generic', title: desc || t('tool.capability.cardList'), kind: 'search' }
+      if (action === 'describe') return { card: 'generic', title: desc || t('tool.capability.cardDescribe', { names: label }), kind: 'other', rawInput: names }
+      return {
+        card: 'generic',
+        title: desc || t('tool.capability.cardCall', { names: label }),
+        kind: 'execute',
+        rawInput: action === 'call' && Array.isArray(args?.calls) ? args.calls : inner,
+        ...desc ? { content: [{ type: 'text', text: desc }] } : {},
+      }
+    },
+    async execute(args, exec) {
+      await ready
+      const agent = exec?.agent
+      const action = args?.action ?? 'describe'
+
+      // list 已停用：清单本来就在系统提示的「按需能力」段里，再拉一遍只会把全量说明
+      // 灌进上下文（实测 19388 字符），还会把 hidden 档一起暴露。
+      if (action === 'list') {
+        return { text: t('msg.listDisabled') }
+      }
+
+      const all = new Map()
+      try {
+        for (const def of visibleDefinitions(ctx, agent)) all.set(def.name, def)
+      } catch { /* 无工具 */ }
+
+      // 一次可以给多个：describe 用 names，call 用 calls；单个仍可用 name / args。
+      const wanted = action === 'describe'
+        ? toNameList(args?.names ?? args?.name).map(name => ({ name, args: {} }))
+        : toCallList(args)
+      if (wanted.length === 0) {
+        return { text: action === 'describe' ? t('msg.missingTarget') : t('msg.missingCalls') }
+      }
+
+      const known = agent ? baseline.get(agent) : undefined
+      const blocked = []
+      const runnable = []
+      for (const item of wanted) {
+        const def = all.get(item.name)
+        if (!def) { blocked.push(t('msg.unknownCapability', { name: item.name })); continue }
+        if (tierOf(agent, item.name) === 'resident') { blocked.push(t('msg.alreadyResident', { name: item.name })); continue }
+        if (known && !known.has(item.name)) { blocked.push(t('msg.closedElsewhere', { name: item.name })); continue }
+        runnable.push({ ...item, def })
+      }
+
+      if (action === 'describe') {
+        // 紧凑 JSON：去掉缩进换行，参数、枚举、默认值一条不少。
+        const parts = runnable.map(({ name, def }) =>
+          t('msg.describeBlock', { name, description: def.description ?? '', schema: JSON.stringify(def.parameters ?? {}) }))
+        const text = [...parts, ...blocked].join('\n\n')
+        return { text: text || t('msg.describeEmpty') }
+      }
+
+      if (runnable.length === 0) return { text: blocked.join('\n') || t('msg.callEmpty') }
+
+      const batch = await ctx.tools.execute({
+        calls: runnable.map((item, index) => ({
+          type: 'tool-call',
+          id: `capability:${item.name}:${index}`,
+          name: item.name,
+          arguments: JSON.stringify(item.args ?? {}),
+        })),
+        signal: exec?.signal ?? new AbortController().signal,
+        agent,
+      })
+      const results = batch?.results ?? []
+      const parts = runnable.map((item, index) => {
+        const first = results[index]
+        const body = (first?.result?.content ?? []).filter(p => p.type === 'text').map(p => p.text).join('\n')
+        const text = body || JSON.stringify(first?.result?.value ?? null).slice(0, 4000)
+        if (runnable.length === 1) return text
+        return t('msg.callBlock', { name: item.name, failed: first?.isError ? t('msg.callFailed') : '', text })
+      })
+      const text = [...parts, ...blocked].join('\n\n')
+      return { text: text || t('msg.callEmpty') }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'context_report',
+    description: t('tool.contextReport.description'),
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' }, total: { type: 'number' } } },
+      render: (_args, value) => [{ type: 'text', text: value?.text ?? '' }],
+    },
+    async execute(_args, exec) {
+      await ready
+      const agent = exec?.agent
+      let prompt = { sections: [], contexts: [] }
+      try {
+        prompt = await ctx.systemPrompt.assemble({ scope: agent })
+      } catch { /* 组装失败就给空账 */ }
+      const rows = new Map()
+      const bump = (key, chars) => rows.set(key, (rows.get(key) ?? 0) + chars)
+      for (const part of prompt.sections ?? []) bump(part.name, (part.text ?? '').length)
+      for (const part of prompt.contexts ?? []) bump(part.name, (part.text ?? '').length)
+      const total = [...rows.values()].reduce((sum, n) => sum + n, 0) || 1
+      const mode = modeOf(agent)
+      const lines = [
+        t('msg.reportMode', { mode: mode ? (mode.name || mode.id) : t('ui.notSet') }),
+        t('msg.reportTotal', { total }),
+        ...[...rows.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20)
+          .map(([key, chars]) => `  ${key.padEnd(24)} ${String(chars).padStart(6)}  ${(chars / total * 100).toFixed(1)}%`),
+      ]
+      return { text: lines.join('\n'), total }
+    },
+  })
+
+  // 界面接口。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'prefix',
+    path: '/majia',
+    handler: async (req, res) => {
+      const send = (status, payload) => {
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(JSON.stringify(payload))
+      }
+      try {
+        await ready
+        const url = new URL(String(req.url ?? '/'), 'http://localhost')
+        const action = url.pathname.replace(/\/+$/, '').split('/').pop()
+        const session = url.searchParams.get('session') ?? ''
+
+        if (req.method === 'GET' && action === 'health') {
+          const owner = methodOwner(ctx.tools, 'resolve')
+          const d = owner ? Object.getOwnPropertyDescriptor(owner, 'resolve') : undefined
+          send(200, {
+            ok: true,
+            patchInstalled: Boolean(d?.get?.[PATCH_MARK]),
+            innerIsNative: filterState?.innerIsNative() ?? null,
+            outerLayers: filterState?.depth() ?? 0,
+            stats,
+          })
+          return
+        }
+        if (req.method === 'GET' && action === 'state') {
+          const inv = await inventory(ctx)
+          const toolNames = (inv.tools ?? []).map(tool => tool.name)
+          const sectionNames = (inv.sections ?? []).map(part => part.name)
+          send(200, {
+            locale,
+            modes: state.modes,
+            active: session ? effectiveModeId(session) : '',
+            defaultMode: state.default ?? '',
+            sessions: liveAgents(ctx).map(agent => agent.id),
+            // 每个马甲下因「相关工具全部不常驻」而被自动隐藏的提示段，给界面标注用。
+            autoDrop: Object.fromEntries(state.modes.map(mode =>
+              [mode.id, autoDropForMode(mode, toolNames, sectionNames)])),
+            // 配置里引用了已不存在的东西，给界面标出来。
+            audit: Object.fromEntries(state.modes.map(mode => [mode.id, auditMode(mode, inv)])),
+            // 注册表里已经没有对应工具的 tool:* 提示段（插件被停用后会残留）。
+            orphanSections: toolNames.length === 0 ? [] : (inv.sections ?? [])
+              .map(part => part.name)
+              .filter(name => name.startsWith('tool:'))
+              .filter(name => relatedTools(`tool:${name.slice(5).split(':')[0]}`, toolNames).length === 0),
+            ...inv,
+          })
+          return
+        }
+        // 这个会话实际会拿到哪些工具（走真实的 resolve 链，含别的插件的过滤）。
+        if (req.method === 'GET' && action === 'effective') {
+          const agent = findAgent(ctx, session)
+          if (!agent) { send(200, { ok: true, mode: '', tools: [], note: 'no-agent' }); return }
+          // resolve 的上下文要和 agent loop 一致：agent + 当前模型选择 + signal。
+          const set = await ctx.tools.resolve({
+            agent,
+            modelSelection: agent.model?.current?.(),
+            signal: new AbortController().signal,
+          })
+          let tools = []
+          try { tools = [...set.view(agent).keys()].sort() } finally {
+            try { set.dispose() } catch { /* 已释放 */ }
+          }
+          // 提示段也一并给出来，方便确认人格替换和段落遮蔽是否生效。
+          let sections = []
+          try {
+            const assembly = await ctx.systemPrompt.assemble({ scope: agent })
+            sections = (assembly.sections ?? []).map(part => ({
+              name: part.name,
+              chars: (part.text ?? '').length,
+              preview: (part.text ?? '').slice(0, 40),
+            }))
+          } catch { /* 组装失败就只给工具 */ }
+          send(200, { ok: true, mode: state.active[session] ?? '', tools, sections })
+          return
+        }
+        // 诊断：按模型的方式调一个工具，验证「按需加载」链路（注册表路径）。tool 默认 capability。
+        if (req.method === 'GET' && action === 'capability-test') {
+          const agent = findAgent(ctx, session)
+          if (!agent) { send(200, { ok: false, note: 'no-agent' }); return }
+          let args = {}
+          try { args = JSON.parse(url.searchParams.get('args') ?? '{}') } catch { /* 空参数 */ }
+          const toolName = url.searchParams.get('tool') || 'capability'
+          const batch = await ctx.tools.execute({
+            calls: [{ type: 'tool-call', id: `cap-test:${Date.now()}`, name: toolName, arguments: JSON.stringify(args) }],
+            signal: new AbortController().signal,
+            agent,
+          })
+          const first = batch?.results?.[0]
+          send(200, {
+            ok: true,
+            isError: Boolean(first?.isError),
+            text: (first?.result?.content ?? []).filter(p => p.type === 'text').map(p => p.text).join('\n').slice(0, 1500),
+            error: first?.error ? String(first.error?.message ?? first.error) : undefined,
+          })
+          return
+        }
+        if (req.method === 'GET' && action === 'presets') {
+          const { tools } = await inventory(ctx)
+          send(200, { ok: true, presets: starterPresets(tools) })
+          return
+        }
+        // 列出 DSH 的 agent preset（标准/全能/PTC 等）和它们各自的工具集。
+        if (req.method === 'GET' && action === 'dsh-presets') {
+          const presets = ctx.get?.('agentPresets')
+          if (!presets) { send(200, { ok: true, presets: [], note: 'no-agentPresets' }); return }
+          const rows = (await presets.list?.()) ?? []
+          const out = []
+          for (const row of rows) {
+            const id = row.id ?? row.preset?.id ?? row.config?.id
+            if (!id) continue
+            let names = []
+            try {
+              const lease = await presets.acquireScope(id)
+              try { names = (ctx.tools.schemas(lease.key) ?? []).map(s => s.name).sort() } finally {
+                await lease[Symbol.asyncDispose]()
+              }
+            } catch (error) { names = [`!${String(error?.message ?? error)}`] }
+            out.push({ id, name: row.name ?? row.preset?.name ?? id, description: row.description ?? '', tools: names })
+          }
+          send(200, { ok: true, presets: out })
+          return
+        }
+        if (req.method === 'POST' && action === 'save') {
+          const body = JSON.parse(await readBody(req) || '{}')
+          const modes = Array.isArray(body.modes) ? body.modes : []
+          const ids = new Set()
+          for (const mode of modes) {
+            if (!mode?.id || ids.has(mode.id)) throw new Error(t('ui.error.missingModeId'))
+            ids.add(mode.id)
+          }
+          state.modes = modes
+          for (const [key, value] of Object.entries(state.active)) {
+            if (value && !ids.has(value)) delete state.active[key]
+          }
+          if (state.default && !ids.has(state.default)) state.default = ''
+          await saveState()
+          for (const agent of liveAgents(ctx)) await syncPrompt(ctx, agent)
+          send(200, { ok: true, modes: state.modes })
+          return
+        }
+        if (req.method === 'POST' && action === 'switch') {
+          const body = JSON.parse(await readBody(req) || '{}')
+          if (!body.session) throw new Error(t('ui.error.missingSession'))
+          // mode: null = 清掉这个会话的选择，让它重新跟随默认马甲。
+          if (body.mode === null) {
+            delete state.active[body.session]
+            const agent = findAgent(ctx, body.session)
+            if (agent) {
+              applyModeModel(agent, modeOf(agent))
+              await syncPrompt(ctx, agent)
+            }
+            await saveState()
+            send(200, { ok: true, active: effectiveModeId(body.session) })
+            return
+          }
+          const mode = await switchMode(ctx, body.session, body.mode ?? '')
+          send(200, { ok: true, active: mode ? mode.id : '' })
+          return
+        }
+        // 默认马甲：只对从没显式选过马甲的会话生效。
+        if (req.method === 'POST' && action === 'default') {
+          const body = JSON.parse(await readBody(req) || '{}')
+          const id = String(body.mode ?? '')
+          if (id && !modeById(id)) throw new Error(t('ui.error.noSuchMode', { id }))
+          state.default = id
+          await saveState()
+          for (const agent of liveAgents(ctx)) {
+            if (agent.id in state.active) continue
+            applyModeModel(agent, modeOf(agent))
+            await syncPrompt(ctx, agent)
+          }
+          send(200, { ok: true, default: state.default })
+          return
+        }
+        // 清理失效配置：工具/提示段/上下文/技能/消息种类/模型已经不存在了。
+        if (req.method === 'POST' && action === 'prune') {
+          const body = JSON.parse(await readBody(req) || '{}')
+          const inv = await inventory(ctx)
+          if (inv.scoped !== true) {
+            throw new Error(t('ui.error.noSessionForPrune'))
+          }
+          const only = body.mode ? String(body.mode) : ''
+          const removed = {}
+          for (const mode of state.modes) {
+            if (only && mode.id !== only) continue
+            const audit = auditMode(mode, inv)
+            if (audit.total === 0) continue
+            pruneMode(mode, audit)
+            removed[mode.id] = audit
+          }
+          const ids = new Set(state.modes.map(mode => mode.id))
+          for (const [key, value] of Object.entries(state.active)) {
+            if (value && !ids.has(value)) delete state.active[key]
+          }
+          if (state.default && !ids.has(state.default)) state.default = ''
+          await saveState()
+          for (const agent of liveAgents(ctx)) await syncPrompt(ctx, agent)
+          send(200, { ok: true, removed, modes: state.modes })
+          return
+        }
+        // 复制马甲当模板：服务端直接落盘，id 保持可读。
+        if (req.method === 'POST' && action === 'duplicate') {
+          const body = JSON.parse(await readBody(req) || '{}')
+          const src = modeById(String(body.id ?? ''))
+          if (!src) throw new Error(t('ui.error.noSuchMode', { id: body.id }))
+          const clone = structuredClone(src)
+          clone.id = uniqueId(state.modes.map(m => m.id), src.id)
+          clone.name = body.name ? String(body.name) : t('ui.error.copySuffix', { name: src.name || src.id })
+          const index = state.modes.findIndex(m => m.id === src.id)
+          state.modes.splice(index + 1, 0, clone)
+          await saveState()
+          send(200, { ok: true, mode: clone, modes: state.modes })
+          return
+        }
+        send(404, { ok: false, error: 'unknown endpoint' })
+      } catch (error) {
+        send(500, { ok: false, error: String(error?.message ?? error) })
+      }
+    },
+  }), 'majia: web API')
+
+}
+
+async function readBody(req) {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/** 纯函数导出，给自测脚本用。 */
+export const __test = { autoDropForMode, auditMode, pruneMode, relatedTools, tierOfMode }

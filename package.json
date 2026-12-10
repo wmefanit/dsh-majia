@@ -1,0 +1,47 @@
+{
+  "name": "dsh-majia",
+  "version": "1.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Majia — per-session scoping of tools, prompt sections, persona, model and skill catalog for DSH Web",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "agent",
+    "tools",
+    "system-prompt",
+    "persona"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./i18n": "./i18n.js",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "i18n.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "install.sh",
+    "uninstall.sh",
+    "restart.sh",
+    "README.zh-CN.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  }
+}
