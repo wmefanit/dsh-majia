@@ -6,6 +6,9 @@ from playwright.sync_api import sync_playwright
 LOG_PATH_FILE = os.environ.get('DSH_WEB_LOG_PATH', '/tmp/dsh-web-mode.logpath')
 BASE_URL = os.environ.get('DSH_WEB_URL', 'http://127.0.0.1:3081')
 DSH_HOME = os.environ.get('DSH_HOME', os.path.expanduser('~/.dsh'))
+# Models the switch test may move to, in order. A dead upstream alias makes the
+# following turn fail with a provider error, so this is configurable per install.
+MODELS = [m.strip() for m in os.environ.get('MAJIA_E2E_MODELS', 'pi_7,pi_8').split(',') if m.strip()]
 
 
 def read_token():
@@ -82,18 +85,17 @@ def main():
               if (el) el.click();
             }''')
             page.wait_for_timeout(500)
-            picked = page.evaluate('''(prev) => {
+            picked = page.evaluate('''([prev, wanted]) => {
               const items = [...document.querySelectorAll('[role="menuitem"], [role="option"], button')];
-              const target = items.find(el => {
+              const usable = (el) => {
                 const t = el.innerText.trim();
-                return /pi_[67]/i.test(t) && !t.includes(prev) && !t.includes('模型');
-              }) || items.find(el => {
-                const t = el.innerText.trim();
-                return /pi_\d+/i.test(t) && !t.includes(prev) && !t.includes('模型');
-              });
+                return !t.includes(prev) && !t.includes('模型');
+              };
+              const target = wanted.map(w => items.find(el => el.innerText.trim() === w && usable(el))).find(Boolean)
+                || items.find(el => /pi_\d+/i.test(el.innerText) && usable(el));
               if (target) { target.click(); return target.innerText.trim().replace(/\s+/g, ' '); }
               return null;
-            }''', cur)
+            }''', [cur, MODELS])
             print('Switched model:', cur, '->', picked)
             page.wait_for_timeout(600)
 
