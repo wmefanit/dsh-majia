@@ -277,3 +277,80 @@ test('capability carries non-text blocks (image/file) through to the model and r
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('alpha.4 getAll path filters non-resident tools, keeps preset/unscoped views, and powers health/effective/dsh-presets', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'majia-test-'))
+  try {
+    const stateFile = join(dir, 'majia.json')
+    writeFileSync(stateFile, JSON.stringify({
+      default: 'lean',
+      active: {},
+      modes: [{
+        id: 'lean',
+        name: 'Lean',
+        tools: { default: 'outline', tiers: { read: 'resident', bash: 'hidden' } },
+      }],
+    }))
+
+    const defs = [
+      { name: 'read', description: 'read file', parameters: { type: 'object', properties: {} } },
+      { name: 'grep', description: 'grep text', parameters: { type: 'object', properties: {} } },
+      { name: 'bash', description: 'run bash', parameters: { type: 'object', properties: {} } },
+    ]
+    const agent = { id: 'sess-alpha4', session: { header: { origin: 'user' } } }
+    let webHandler = null
+    const tools = {
+      register: (def) => { defs.push(def); return () => {} },
+      getAll: (scope) => (scope === undefined || scope === agent || scope?.preset) ? defs : [],
+      execute: async () => ({ results: [] }),
+    }
+    const ctx = {
+      tools,
+      systemPrompt: { getSectionOrder: () => 0, section: () => () => {}, context: () => () => {}, assemble: async () => ({ sections: [] }) },
+      webServer: { register: (route) => { webHandler = route.handler; return () => {} } },
+      get: (k) => {
+        if (k === 'agents') return { list: () => [agent] }
+        if (k === 'agentPresets') return {
+          list: async () => [{ id: 'standard', name: 'Standard' }],
+          acquireScope: async () => ({ key: { preset: 'standard' }, [Symbol.asyncDispose]: async () => {} }),
+        }
+        return undefined
+      },
+      on: () => () => {},
+      effect: (fn) => fn() || (() => {}),
+    }
+
+    await apply(ctx, { stateFile, skillFreePath: false })
+
+    const callApi = async (path) => {
+      let status = 0
+      let body = ''
+      await webHandler({ method: 'GET', url: path }, {
+        writeHead: (s) => { status = s },
+        end: (chunk) => { body = chunk },
+      })
+      return { status, json: JSON.parse(body) }
+    }
+
+    // health awaits `ready` (loadState)
+    const health = await callApi('/majia/api/health')
+    assert.equal(health.status, 200)
+    assert.equal(health.json.filterMethod, 'getAll')
+    assert.equal(health.json.patchInstalled, true)
+
+    // getAll(agent) filters to resident + ENTRY_TOOLS
+    assert.deepEqual(tools.getAll(agent).map(d => d.name).sort(), ['capability', 'read'])
+    // unscoped getAll() is untouched
+    assert.deepEqual(tools.getAll().map(d => d.name).sort(), ['bash', 'capability', 'grep', 'read', 'switch_mode'])
+
+    const eff = await callApi('/majia/api/effective?session=sess-alpha4')
+    assert.equal(eff.status, 200)
+    assert.deepEqual(eff.json.tools, ['capability', 'read'])
+
+    const presets = await callApi('/majia/api/dsh-presets')
+    assert.equal(presets.status, 200)
+    assert.deepEqual(presets.json.presets[0].tools, ['bash', 'capability', 'grep', 'read', 'switch_mode'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

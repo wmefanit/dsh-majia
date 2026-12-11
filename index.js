@@ -276,10 +276,17 @@ function put(key, value) {
   return value
 }
 
+let bypassGetAll = 0
+
 function readToolDefs(tools, agent) {
   const fn = typeof tools?.getAll === 'function' ? tools.getAll : tools?.definitions
   if (typeof fn !== 'function') return []
-  return (agent ? fn.call(tools, agent) : fn.call(tools)) ?? []
+  bypassGetAll++
+  try {
+    return (agent ? fn.call(tools, agent) : fn.call(tools)) ?? []
+  } finally {
+    bypassGetAll--
+  }
 }
 
 /** 工具定义要按会话作用域取：文件/终端这类基础工具注册在 agent 自己的作用域里，只看全局会漏掉。 */
@@ -587,10 +594,15 @@ function outlineText(ctx, agent) {
 
 /** resolve 过滤器的运行统计：面板和 health 接口靠它确认补丁还活着。 */
 const stats = { resolves: 0, filtered: 0, reinstalls: 0, lastAt: 0, lastAgent: '', lastMode: '', lastBefore: 0, lastAfter: 0 }
-/** 安装时抓到的未包装 resolve，供 health 接口判断链路里还有没有别的层。 */
-let nativeResolve = null
 /** 当前过滤层的链路状态，只读。 */
 let filterState = null
+
+/** 0.2.2 用 resolve；0.2.3-alpha.3+ 移除 resolve，改用 getAll。 */
+function filterMethod(tools) {
+  if (typeof tools?.resolve === 'function') return 'resolve'
+  if (typeof tools?.getAll === 'function') return 'getAll'
+  return null
+}
 
 /**
  * 在 tools.resolve 上装过滤层。
@@ -605,19 +617,20 @@ let filterState = null
  * 链里若有人闭包引用了我们的包装（会成环），用 inFlight 标记绕开。
  */
 function installResolveFilter(ctx) {
-  const owner = methodOwner(ctx.tools, 'resolve')
+  const method = filterMethod(ctx.tools)
+  if (!method) return null
+  const owner = methodOwner(ctx.tools, method)
   if (!owner) return null
-  const desc = Object.getOwnPropertyDescriptor(owner, 'resolve')
+  const desc = Object.getOwnPropertyDescriptor(owner, method)
   if (desc?.get?.[PATCH_MARK]) return null
-  const native = owner.resolve
+  const native = owner[method]
   if (typeof native !== 'function') return null
-  nativeResolve = native
 
   let inner = native
   const stack = []
   const inFlight = new WeakSet()
 
-  const wrapper = async function (input) {
+  const resolveWrapper = async function (input) {
     const tracked = input !== null && typeof input === 'object'
     if (tracked && inFlight.has(input)) return native.call(this, input)
     if (tracked) inFlight.add(input)
@@ -681,13 +694,47 @@ function installResolveFilter(ctx) {
       if (tracked) inFlight.delete(input)
     }
   }
+  const getAllWrapper = function (scope) {
+    if (bypassGetAll > 0) return inner.call(this, scope)
+    const tracked = scope !== null && typeof scope === 'object'
+    if (tracked && inFlight.has(scope)) return native.call(this, scope)
+    if (tracked) inFlight.add(scope)
+    try {
+      const list = inner.call(this, scope) ?? []
+      const agent = scope?.id ? scope : undefined
+      if (!agent) return list
+      baseline.set(agent, new Set(list.map(def => def.name)))
+      stats.resolves++
+      const mode = modeOf(agent)
+      if (!mode || isExternallyNarrowed(ctx, agent)) {
+        stats.lastAt = Date.now()
+        stats.lastAgent = agent.id
+        stats.lastMode = ''
+        stats.lastBefore = list.length
+        stats.lastAfter = list.length
+        return list
+      }
+      const out = list.filter(def => tierOf(agent, def.name) === 'resident')
+      stats.filtered++
+      stats.lastAt = Date.now()
+      stats.lastAgent = agent.id
+      stats.lastMode = mode.id
+      stats.lastBefore = list.length
+      stats.lastAfter = out.length
+      return out
+    } finally {
+      if (tracked) inFlight.delete(scope)
+    }
+  }
+
+  const wrapper = method === 'resolve' ? resolveWrapper : getAllWrapper
   wrapper[PATCH_MARK] = true
   // 标记打在 getter 上：幂等检查和 restore 都靠它认出「这一层是我们的」。
   const getter = () => wrapper
   getter[PATCH_MARK] = true
-  filterState = { innerIsNative: () => inner === native, depth: () => stack.length }
+  filterState = { method, innerIsNative: () => inner === native, depth: () => stack.length }
 
-  Object.defineProperty(owner, 'resolve', {
+  Object.defineProperty(owner, method, {
     configurable: true,
     enumerable: desc?.enumerable ?? false,
     get: getter,
@@ -705,19 +752,21 @@ function installResolveFilter(ctx) {
   return {
     owner,
     restore: () => {
-      const now = Object.getOwnPropertyDescriptor(owner, 'resolve')
+      const now = Object.getOwnPropertyDescriptor(owner, method)
       if (!now?.get?.[PATCH_MARK]) return
-      if (desc) Object.defineProperty(owner, 'resolve', desc)
-      else delete owner.resolve
+      if (desc) Object.defineProperty(owner, method, desc)
+      else delete owner[method]
     },
   }
 }
 
 /** 补丁是否还在；被人用 defineProperty 顶掉就重装。 */
 function ensureResolveFilter(ctx) {
-  const owner = methodOwner(ctx.tools, 'resolve')
+  const method = filterMethod(ctx.tools)
+  if (!method) return false
+  const owner = methodOwner(ctx.tools, method)
   if (!owner) return false
-  const desc = Object.getOwnPropertyDescriptor(owner, 'resolve')
+  const desc = Object.getOwnPropertyDescriptor(owner, method)
   if (desc?.get?.[PATCH_MARK]) return true
   stats.reinstalls++
   return installResolveFilter(ctx) !== null
@@ -1062,10 +1111,12 @@ export async function apply(ctx, config = {}) {
         const session = url.searchParams.get('session') ?? ''
 
         if (req.method === 'GET' && action === 'health') {
-          const owner = methodOwner(ctx.tools, 'resolve')
-          const d = owner ? Object.getOwnPropertyDescriptor(owner, 'resolve') : undefined
+          const method = filterMethod(ctx.tools)
+          const owner = method ? methodOwner(ctx.tools, method) : undefined
+          const d = owner ? Object.getOwnPropertyDescriptor(owner, method) : undefined
           send(200, {
             ok: true,
+            filterMethod: method,
             patchInstalled: Boolean(d?.get?.[PATCH_MARK]),
             innerIsNative: filterState?.innerIsNative() ?? null,
             outerLayers: filterState?.depth() ?? 0,
@@ -1101,15 +1152,19 @@ export async function apply(ctx, config = {}) {
         if (req.method === 'GET' && action === 'effective') {
           const agent = findAgent(ctx, session)
           if (!agent) { send(200, { ok: true, mode: '', tools: [], note: 'no-agent' }); return }
-          // resolve 的上下文要和 agent loop 一致：agent + 当前模型选择 + signal。
-          const set = await ctx.tools.resolve({
-            agent,
-            modelSelection: agent.model?.current?.(),
-            signal: new AbortController().signal,
-          })
           let tools = []
-          try { tools = [...set.view(agent).keys()].sort() } finally {
-            try { set.dispose() } catch { /* 已释放 */ }
+          if (typeof ctx.tools?.resolve === 'function') {
+            // resolve 的上下文要和 agent loop 一致：agent + 当前模型选择 + signal。
+            const set = await ctx.tools.resolve({
+              agent,
+              modelSelection: agent.model?.current?.(),
+              signal: new AbortController().signal,
+            })
+            try { tools = [...set.view(agent).keys()].sort() } finally {
+              try { set.dispose() } catch { /* 已释放 */ }
+            }
+          } else if (typeof ctx.tools?.getAll === 'function') {
+            tools = (ctx.tools.getAll(agent) ?? []).map(def => def.name).sort()
           }
           // 提示段也一并给出来，方便确认人格替换和段落遮蔽是否生效。
           let sections = []
@@ -1162,7 +1217,7 @@ export async function apply(ctx, config = {}) {
             let names = []
             try {
               const lease = await presets.acquireScope(id)
-              try { names = (ctx.tools.schemas(lease.key) ?? []).map(s => s.name).sort() } finally {
+              try { names = readToolDefs(ctx.tools, lease.key).map(s => s.name).sort() } finally {
                 await lease[Symbol.asyncDispose]()
               }
             } catch (error) { names = [`!${String(error?.message ?? error)}`] }

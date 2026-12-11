@@ -66,7 +66,7 @@ bash restart.sh          # 语法检查 + 重启 dsh web 并等就绪
 
 卸载：`bash uninstall.sh web`。
 
-当前仅在 DSH `0.2.2-rc.5` 实测通过（兼容 `0.2.2-rc.5 ~ 0.2.3-alpha.2`；`0.2.3-alpha.3+` / `0.3.0` 已移除 `tools.resolve` 与 `tools.definitions`，暂不支持）。要求 Node `>= 24.9`。
+已在 DSH `0.2.2-rc.5` 和 `0.2.3-alpha.4` 实测通过（同时兼容 `tools.resolve` 与 `tools.getAll`）。要求 Node `>= 24.9`。
 
 ### 使用
 
