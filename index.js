@@ -404,6 +404,22 @@ async function listSkills(ctx) {
   return skills.sort((a, b) => a.name.localeCompare(b.name))
 }
 
+/** 代理调用时要原样透传的内容块类型：DSH 自己就能渲染，且模型能直接消费。 */
+const CARRIED_BLOCK = new Set(['image', 'file'])
+
+/** 把子工具结果里的非文本块抽出来透传；不认识的块降级成文本，
+ * 避免界面拿到未支持的块类型。文本块不重复透传（已经进了摘要）。
+ */
+function carryBlocks(raw) {
+  const out = []
+  for (const block of raw) {
+    if (block?.type === 'text') continue
+    if (CARRIED_BLOCK.has(block?.type)) out.push(block)
+    else out.push({ type: 'text', text: JSON.stringify(block) })
+  }
+  return out
+}
+
 /** 推荐模板：常用编码工具常驻，其余降到大纲；只读模板只留读类工具。 */
 const CORE_TOOL = /^(read|write|apply_patch|bash|glob|grep|todo_write|working_directory|read_image)$/
 const READONLY_TOOL = /^(read|glob|grep|read_image|working_directory|web_search|web_fetch|tool_list|list_agents)$/
@@ -912,8 +928,19 @@ export async function apply(ctx, config = {}) {
       additionalProperties: false,
     },
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' } } },
-      render: (_args, value) => [{ type: 'text', text: value?.text ?? '' }],
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string' },
+          content: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        },
+      },
+      // 代理调用必须把子工具产出的非文本块（read_image 的 image、office_render 的 image）
+      // 原样交出去，否则模型只拿得到「宽×高、字节数」这类属性文字，看不到图。
+      render: (_args, value) => (Array.isArray(value?.content) && value.content.length > 0
+        ? value.content
+        : [{ type: 'text', text: value?.text ?? '' }]),
     },
     // 调用卡片要一眼看出「调的是哪些能力、干什么」，而不是只显示 capability · call。
     presentCall: (args) => {
@@ -989,15 +1016,27 @@ export async function apply(ctx, config = {}) {
         agent,
       })
       const results = batch?.results ?? []
+      const carried = []
+      let carriedAny = false
       const parts = runnable.map((item, index) => {
         const first = results[index]
-        const body = (first?.result?.content ?? []).filter(p => p.type === 'text').map(p => p.text).join('\n')
+        const raw = Array.isArray(first?.result?.content) ? first.result.content.filter(Boolean) : []
+        const body = raw.filter(p => p.type === 'text').map(p => p.text).join('\n')
         const text = body || JSON.stringify(first?.result?.value ?? null).slice(0, 4000)
-        if (runnable.length === 1) return text
-        return t('msg.callBlock', { name: item.name, failed: first?.isError ? t('msg.callFailed') : '', text })
+        const failed = first?.isError ? t('msg.callFailed') : ''
+        const extra = carryBlocks(raw)
+        if (extra.length > 0) carriedAny = true
+        if (runnable.length === 1) {
+          carried.push({ type: 'text', text }, ...extra)
+          return text
+        }
+        const blockText = t('msg.callBlock', { name: item.name, failed, text })
+        carried.push({ type: 'text', text: blockText }, ...extra)
+        return blockText
       })
-      const text = [...parts, ...blocked].join('\n\n')
-      return { text: text || t('msg.callEmpty') }
+      if (blocked.length > 0) carried.push({ type: 'text', text: blocked.join('\n\n') })
+      const text = [...parts, ...blocked].join('\n\n') || t('msg.callEmpty')
+      return carriedAny ? { text, content: carried } : { text }
     },
   })
 

@@ -196,3 +196,84 @@ test('agent-scoped pre-step filter drops model-selection and skill-catalog appen
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('capability carries non-text blocks (image/file) through to the model and render', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'majia-cap-'))
+  try {
+    const stateFile = makeStateFile(dir)
+    const globalDisp = makeDispatcher()
+    const agent = { id: 'cap-1', session: { header: { id: 'cap-1', origin: 'user' } }, ctx: makeDispatcher() }
+    const defs = [
+      { name: 'bash', description: 'bash', parameters: {} },
+      { name: 'capability', description: 'cap', parameters: {} },
+      { name: 'read_image', description: 'read_image', parameters: {} },
+      { name: 'office_render', description: 'office_render', parameters: {} },
+      { name: 'grep', description: 'grep', parameters: {} },
+    ]
+    const registered = new Map()
+    let execResults = []
+    const tools = {
+      layers: { chainLayers: () => [{ restrictions: { isEmpty: () => true } }] },
+      guards: { chainLayers: () => [{ guards: { isEmpty: () => true } }] },
+      definitions: () => defs,
+      register: (def) => { registered.set(def.name, def); return () => registered.delete(def.name) },
+      resolve: async () => ({ dispose() {}, view: () => new Map(defs.map(d => [d.name, d])) }),
+      execute: async () => ({ results: execResults }),
+    }
+    const ctx = {
+      tools,
+      systemPrompt: { getSectionOrder: () => 0, section: () => () => {}, context: () => () => {} },
+      webServer: { register: () => () => {} },
+      get: (k) => k === 'agents' ? { list: () => [agent] } : undefined,
+      on: (name, fn, opts) => globalDisp.on(name, fn, opts),
+      effect: () => () => {},
+    }
+
+    await apply(ctx, { stateFile, skillFreePath: false })
+    const capability = registered.get('capability')
+    assert.ok(capability, 'capability must be registered')
+
+    const img = { type: 'image', attachment: { attachmentId: 'attachment-1', mediaType: 'image/png', width: 1382, height: 908, bytes: 24000 } }
+
+    // single call: image block survives next to the text summary
+    execResults = [{ result: { content: [{ type: 'text', text: 'Read /tmp/a.png' }, img] } }]
+    const single = await capability.execute({ action: 'call', name: 'read_image', args: { file_path: '/tmp/a.png' } }, { agent })
+    assert.equal(single.text, 'Read /tmp/a.png')
+    assert.deepEqual(capability.output.render({}, single), [
+      { type: 'text', text: 'Read /tmp/a.png' },
+      { type: 'image', attachment: img.attachment },
+    ])
+
+    // batch: each sub-call keeps its own blocks, in order
+    const img2 = { type: 'image', attachment: { attachmentId: 'attachment-2', mediaType: 'image/png', width: 800, height: 600, bytes: 9000 } }
+    execResults = [
+      { result: { content: [{ type: 'text', text: 'Rendered 1 page' }, img2] } },
+      { result: { content: [{ type: 'text', text: 'match.txt:1:hit' }] } },
+    ]
+    const batch = await capability.execute({
+      action: 'call',
+      calls: [{ name: 'office_render', args: { path: 'a.pdf' } }, { name: 'grep', args: { pattern: 'hit' } }],
+    }, { agent })
+    assert.deepEqual(capability.output.render({}, batch), [
+      { type: 'text', text: '## office_render\nRendered 1 page' },
+      { type: 'image', attachment: img2.attachment },
+      { type: 'text', text: '## grep\nmatch.txt:1:hit' },
+    ])
+
+    // unknown block types degrade to text instead of reaching the UI raw
+    execResults = [{ result: { content: [{ type: 'text', text: 'x' }, { type: 'weird', payload: 1 }] } }]
+    const weird = await capability.execute({ action: 'call', name: 'grep', args: { pattern: 'x' } }, { agent })
+    assert.deepEqual(capability.output.render({}, weird), [
+      { type: 'text', text: 'x' },
+      { type: 'text', text: '{"type":"weird","payload":1}' },
+    ])
+
+    // pure text stays plain: no content array, identical render output
+    execResults = [{ result: { content: [{ type: 'text', text: 'only text' }] } }]
+    const plain = await capability.execute({ action: 'call', name: 'grep', args: { pattern: 'x' } }, { agent })
+    assert.equal(plain.content, undefined)
+    assert.deepEqual(capability.output.render({}, plain), [{ type: 'text', text: 'only text' }])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
