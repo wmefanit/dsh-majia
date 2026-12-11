@@ -3,3 +3,6 @@ node_modules/
 *.bak
 *.bak-mode-panel
 .DS_Store
+
+# local handoff notes and scratch docs
+docs/

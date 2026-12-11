@@ -155,6 +155,7 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 ### 实现方式
 
 - **工具**：包装 `tools.resolve`，从准入集合里删掉非常驻项。包装通过方法属主上的 getter/setter 安装，无论别的插件之后怎么赋值，它都保持最外层；按普通赋值包装同一方法的插件，会在 dispose 时把这一层覆盖掉。
+- **子代理**：默认沿父会话继承马甲（优先级：子代理自己在 `active` 里的覆盖 > 父会话马甲 > 全局默认）；如果 spawn 方已经通过 `restrict` 收窄过该子代理的工具集，马甲不再二次裁剪。
 - **提示段与人格**：在会话自己的作用域注册同名段落，空文本＝删除，有内容＝替换部署人格，dispose 即恢复。
 - **技能目录**：`agent/pre-step` 里整条丢弃或按白名单裁剪。
 - **模型**：`agent.model.select()`。

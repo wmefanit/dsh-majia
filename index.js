@@ -29,6 +29,8 @@ const PATCH_MARK = Symbol.for('dsh-majia.patched')
 let state = { modes: [], active: {}, default: '' }
 let stateFile = ''
 let ready = Promise.resolve()
+let runtimeCtx = null
+let warnedNarrowCheck = false
 const baseline = new WeakMap()
 
 function methodOwner(value, target) {
@@ -46,10 +48,37 @@ function matches(pattern, text) {
   return text === pattern
 }
 
-/** 会话显式选过就用它；从没选过（没有条目）才落到默认马甲。显式关掉马甲记空串。 */
-function effectiveModeId(sessionId) {
+/** 会话显式选过就用它；子代理没选过就沿父会话往上找；都没条目才落到默认马甲。显式关掉马甲记空串。 */
+function effectiveModeId(sessionId, ctx = runtimeCtx) {
   if (!sessionId) return ''
-  return sessionId in state.active ? state.active[sessionId] ?? '' : state.default ?? ''
+  let current = sessionId
+  const visited = new Set()
+  while (current && !visited.has(current)) {
+    if (current in state.active) return state.active[current] ?? ''
+    visited.add(current)
+    const header = findAgent(ctx, current)?.session?.header
+    if (header?.origin !== 'subagent' || !header.parentSession) break
+    current = header.parentSession
+  }
+  return state.default ?? ''
+}
+
+/** 外部（spawn 方）已通过 restrict 收窄过工具的子代理，不再二次裁剪。
+ * 不检查 tools.guards：dsh-subagent 会给每个子代理挂 structured_output 守卫，那不是工具收窄。
+ */
+function isExternallyNarrowed(ctx, agent) {
+  if (agent?.session?.header?.origin !== 'subagent') return false
+  try {
+    const toolLayers = ctx.tools?.layers?.chainLayers?.(agent)
+    if (!Array.isArray(toolLayers)) throw new Error('unexpected tools.layers shape')
+    return toolLayers.some(layer => !layer.restrictions.isEmpty())
+  } catch (error) {
+    if (!warnedNarrowCheck) {
+      warnedNarrowCheck = true
+      ctx.logger?.warn?.(`[majia] failed to inspect external subagent narrowing, falling back to mode filter: ${error?.message ?? error}`)
+    }
+    return false
+  }
 }
 
 function modeOf(agent) {
@@ -578,7 +607,7 @@ function installResolveFilter(ctx) {
       if (agent) baseline.set(agent, new Set(full.keys()))
       stats.resolves++
       const mode = modeOf(agent)
-      if (!mode) {
+      if (!mode || isExternallyNarrowed(ctx, agent)) {
         stats.lastAt = Date.now()
         stats.lastAgent = agent?.id ?? ''
         stats.lastMode = ''
@@ -768,6 +797,8 @@ async function readSkillFile(ctx, target, exec) {
 }
 
 export async function apply(ctx, config = {}) {
+  runtimeCtx = ctx
+  ctx.effect(() => () => { if (runtimeCtx === ctx) runtimeCtx = null })
   locale = resolveLocale(config)
   t = makeT(locale)
   const extraKinds = Array.isArray(config.messageKinds) ? config.messageKinds.filter(k => k?.kind) : []
@@ -783,21 +814,10 @@ export async function apply(ctx, config = {}) {
   const installed = installResolveFilter(ctx)
   if (installed) ctx.effect(() => () => installed.restore())
 
-  // 提示段与人格：在会话自己的作用域里用同名段落遮蔽全局的，卸载/切走自动恢复。
-  ctx.on('agent/created', async ({ agent }) => {
-    await ready
-    ensureResolveFilter(ctx)
-    if (skillFreePath) patchSkillTools(ctx, agent)
-    cache.tools = null
-    cache.sections = null
-    applyModeModel(agent, modeOf(agent))
-    await syncPrompt(ctx, agent)
-  })
-
   // 用户消息注入拦截：技能目录裁剪 + 按 source.kind 屏蔽动态用户消息。
-  // prepend: 必须排到最外层。其他插件（如 dsh-tool-skill）是在 next() 返回之后才把
-  // 自己的消息追加进去的；如果马甲在内层，它修剪时那条消息还没出现，剪了等于没剪。
-  ctx.on('agent/pre-step', async (payload, next) => {
+  // prepend: 必须排到最外层。其他插件（如 dsh-tool-skill / dsh-agent 的 model-selection）
+  // 是在 next() 返回之后才把自己的消息追加进去的；如果马甲在内层或跨了作用域，剪了等于没剪。
+  const messageFilter = async (payload, next) => {
     ensureResolveFilter(ctx)
     const decision = await next()
     const mode = payload?.agent ? modeOf(payload.agent) : undefined
@@ -810,7 +830,22 @@ export async function apply(ctx, config = {}) {
     if (dropKinds.size > 0) messages = messages.filter(m => !dropKinds.has(m?.source?.kind))
     if (trimSkills) messages = messages.map(m => trimCatalog(m, mode)).filter(Boolean)
     return { ...decision, messages }
-  }, { prepend: true })
+  }
+
+  // 提示段与人格：在会话自己的作用域里用同名段落遮蔽全局的，卸载/切走自动恢复。
+  // 同时给每个新建 agent 的作用域挂上同款消息过滤，压过 agentCtx 自己注册的 pre-step 钩子。
+  ctx.on('agent/created', async ({ agent }) => {
+    agent?.ctx?.on?.('agent/pre-step', messageFilter, { prepend: true })
+    await ready
+    ensureResolveFilter(ctx)
+    if (skillFreePath) patchSkillTools(ctx, agent)
+    cache.tools = null
+    cache.sections = null
+    applyModeModel(agent, modeOf(agent))
+    await syncPrompt(ctx, agent)
+  })
+
+  ctx.on('agent/pre-step', messageFilter, { prepend: true })
 
   // 工具树变了就丢掉工具/段落缓存；后台预热一次，界面首开不等。
   ctx.on('tools/change', () => {

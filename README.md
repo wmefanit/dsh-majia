@@ -155,6 +155,7 @@ The built-in section labels and message-kind list cover DSH's own plugins only. 
 ## How it works
 
 - **Tools** — wraps `tools.resolve` and drops non-resident entries from the admitted set. The wrapper is installed through a getter/setter on the method owner, so it stays outermost no matter what other plugins assign later. Other plugins that wrap the same method by plain assignment would otherwise overwrite this layer on dispose.
+- **Subagents** — inherit their parent session's majia by default (precedence: explicit entry for the subagent session in `active` > parent session majia > global default). If the spawner already narrowed the subagent's toolset via `restrict`, majia skips filtering so it does not trim twice.
 - **Sections & persona** — registers same-named sections in the session's own prompt scope; empty text removes them, non-empty replaces the deployment persona. Disposing restores the original.
 - **Skill catalog** — `agent/pre-step` drops the whole `<available_skills>` message or trims it to an allowlist.
 - **Model** — `agent.model.select()`.
