@@ -6,3 +6,4 @@ node_modules/
 
 # local handoff notes and scratch docs
 docs/
+test/e2e-ui.png
