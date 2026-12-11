@@ -276,16 +276,22 @@ function put(key, value) {
   return value
 }
 
+function readToolDefs(tools, agent) {
+  const fn = typeof tools?.getAll === 'function' ? tools.getAll : tools?.definitions
+  if (typeof fn !== 'function') return []
+  return (agent ? fn.call(tools, agent) : fn.call(tools)) ?? []
+}
+
 /** 工具定义要按会话作用域取：文件/终端这类基础工具注册在 agent 自己的作用域里，只看全局会漏掉。 */
 function visibleDefinitions(ctx, agent) {
   try {
     if (agent) {
-      const scoped = ctx.tools.definitions(agent)
+      const scoped = readToolDefs(ctx.tools, agent)
       if (Array.isArray(scoped) && scoped.length > 0) return scoped
     }
   } catch { /* 作用域取不到就退回全局 */ }
   try {
-    return ctx.tools.definitions() ?? []
+    return readToolDefs(ctx.tools)
   } catch { return [] }
 }
 
@@ -345,7 +351,7 @@ function listTools(ctx) {
   }
   // 汇总所有活动会话与全局作用域的工具，避免只看第 0 个轻量会话时漏掉大量工具。
   for (const agent of liveAgents(ctx)) push(visibleDefinitions(ctx, agent))
-  try { push(ctx.tools.definitions()) } catch { /* 忽略全局回退失败 */ }
+  try { push(readToolDefs(ctx.tools)) } catch { /* 忽略全局回退失败 */ }
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
@@ -756,7 +762,7 @@ const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
  */
 function patchSkillTools(ctx, agent) {
   let defs = []
-  try { defs = agent ? ctx.tools.definitions(agent) : ctx.tools.definitions() } catch { return 0 }
+  try { defs = readToolDefs(ctx.tools, agent) } catch { return 0 }
   let patched = 0
   for (const def of defs ?? []) {
     if (def?.name !== 'skill' || typeof def.execute !== 'function' || def[SKILL_PATCH]) continue

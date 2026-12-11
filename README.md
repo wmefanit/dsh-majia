@@ -66,7 +66,7 @@ bash restart.sh          # syntax check, restart dsh web, wait for readiness
 
 Uninstall: `bash uninstall.sh web` (restores the backed-up `package.json`).
 
-Requires DSH `0.2.2-rc.5` or newer and Node `>= 24.9`.
+Tested on DSH `0.2.2-rc.5` (compatible with `0.2.2-rc.5 ~ 0.2.3-alpha.2`; `0.2.3-alpha.3+` / `0.3.0` removed `tools.resolve` and `tools.definitions` and are not yet supported). Requires Node `>= 24.9`.
 
 ## Use
 
