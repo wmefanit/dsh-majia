@@ -6,6 +6,7 @@
  *
  * 与 preset 不重叠：preset 决定装哪些插件且开聊即锁；马甲随时换、不重挂插件树。
  */
+import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { LOCALES, makeT, resolveLocale } from './i18n.js'
@@ -1060,10 +1061,11 @@ export async function apply(ctx, config = {}) {
 
       if (runnable.length === 0) return { text: blocked.join('\n') || t('msg.callEmpty') }
 
+      const callPrefix = exec?.callId || randomUUID()
       const batch = await ctx.tools.execute({
         calls: runnable.map((item, index) => ({
           type: 'tool-call',
-          id: `capability:${item.name}:${index}`,
+          id: `${callPrefix}:${item.name}:${index}`,
           name: item.name,
           arguments: JSON.stringify(item.args ?? {}),
         })),

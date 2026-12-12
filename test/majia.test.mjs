@@ -354,3 +354,51 @@ test('alpha.4 getAll path filters non-resident tools, keeps preset/unscoped view
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('capability forwards unique call ids across invocations so idempotent tools do not collide', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'majia-test-'))
+  try {
+    const stateFile = join(dir, 'majia.json')
+    writeFileSync(stateFile, JSON.stringify({
+      default: 'lean',
+      active: {},
+      modes: [{ id: 'lean', name: 'Lean', tools: { default: 'outline', tiers: {} } }],
+    }))
+
+    const seenIds = []
+    const defs = [
+      { name: 'timeline_tasks', description: 'patch tasks', parameters: { type: 'object', properties: {} } },
+    ]
+    const agent = { id: 'sess-callid', session: { header: { origin: 'user' } } }
+    const tools = {
+      register: (def) => { defs.push(def); return () => {} },
+      getAll: () => defs,
+      execute: async ({ calls }) => {
+        for (const c of calls) seenIds.push(c.id)
+        return { results: calls.map(() => ({ isError: false, result: { content: [{ type: 'text', text: 'ok' }] } })) }
+      },
+    }
+    const ctx = {
+      tools,
+      systemPrompt: { getSectionOrder: () => 0, section: () => () => {}, context: () => () => {}, assemble: async () => ({ sections: [] }) },
+      webServer: { register: () => () => {} },
+      get: (k) => k === 'agents' ? { list: () => [agent] } : undefined,
+      on: () => () => {},
+      effect: (fn) => fn() || (() => {}),
+    }
+
+    await apply(ctx, { stateFile, skillFreePath: false })
+    const cap = defs.find(d => d.name === 'capability')
+    await cap.execute({ action: 'call', name: 'timeline_tasks', args: { step: 1 } }, { agent, callId: 'call_1' })
+    await cap.execute({ action: 'call', name: 'timeline_tasks', args: { step: 2 } }, { agent, callId: 'call_2' })
+    await cap.execute({ action: 'call', name: 'timeline_tasks', args: { step: 3 } }, { agent })
+    await cap.execute({ action: 'call', name: 'timeline_tasks', args: { step: 4 } }, { agent })
+
+    assert.equal(seenIds.length, 4)
+    assert.equal(new Set(seenIds).size, 4)
+    assert.equal(seenIds[0], 'call_1:timeline_tasks:0')
+    assert.equal(seenIds[1], 'call_2:timeline_tasks:0')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
