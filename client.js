@@ -42,6 +42,15 @@ window.__ModuleLoader__.load({
         cardSwitch: '切到 {mode}', cardQuery: '查询当前马甲',
         statePreparing: '准备中…', stateRunning: '运行中', stateFailed: '失败', stateDone: '完成',
         listJoin: '、',
+        ovDefault: '默认', ovReplace: '替换', ovPrepend: '前插', ovAppend: '后追加',
+        ovReset: '恢复默认', ovEdit: '编辑文案', ovEdited: '已改文案',
+        ovPlaceholder: '输入自定义文案…', ovOutlineHint: '大纲单行摘要（留空用工具说明前 60 字）',
+        ovToolDesc: '工具说明', ovParams: '参数说明（仅改文案，结构只读）',
+        ovRequired: '必填', ovReadonly: '只读',
+        ovRequiredCtxWarn: '核心上下文：仅允许在末尾追加，禁止隐藏或整段替换',
+        ovCapWarn: 'capability 是调用收起能力的入口，误改说明可能导致模型不会调用收起工具',
+        ovPersonaRedirect: '人格设置统一在上方「人格」框编辑',
+        staleToolOv: '工具文案覆写', staleParamOv: '参数文案覆写', staleOutlineHints: '大纲摘要', staleSecOv: '提示段覆写', staleCtxOv: '上下文覆写',
       },
       en: {
         mode: 'Majia', def: 'Default', defDesc: 'Full tools & deployment persona', title: 'Majia', add: 'New majia',
@@ -75,6 +84,15 @@ window.__ModuleLoader__.load({
         cardSwitch: 'Switch to {mode}', cardQuery: 'Query current majia',
         statePreparing: 'preparing…', stateRunning: 'running', stateFailed: 'failed', stateDone: 'done',
         listJoin: ', ',
+        ovDefault: 'Default', ovReplace: 'Replace', ovPrepend: 'Prepend', ovAppend: 'Append',
+        ovReset: 'Reset', ovEdit: 'Edit text', ovEdited: 'edited',
+        ovPlaceholder: 'Enter custom text…', ovOutlineHint: 'Outline one-line hint (empty = first 60 chars of description)',
+        ovToolDesc: 'Tool description', ovParams: 'Parameter descriptions (text only, schema read-only)',
+        ovRequired: 'required', ovReadonly: 'read-only',
+        ovRequiredCtxWarn: 'Required context: append only; drop and replace are blocked',
+        ovCapWarn: 'capability is the entry for withheld tools; altering its text may confuse the model',
+        ovPersonaRedirect: 'Edit persona in the Persona field above',
+        staleToolOv: 'tool overrides', staleParamOv: 'param overrides', staleOutlineHints: 'outline hints', staleSecOv: 'section overrides', staleCtxOv: 'context overrides',
       },
     }
 
@@ -394,29 +412,127 @@ window.__ModuleLoader__.load({
     }
 
     function ToolRow(props) {
-      const { tool, tier, onSet, t } = props
-      return h('div', {
-        style: {
-          display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px',
-          borderTop: `1px solid ${tok.border}`,
+      const { tool, tier, onSet, t, mode, patch } = props
+      const [open, setOpen] = React.useState(false)
+      const [schemaInfo, setSchemaInfo] = React.useState(null)
+      const [loading, setLoading] = React.useState(false)
+      const ov = mode?.tools?.overrides?.[tool.name]
+      const hint = mode?.tools?.outlineHints?.[tool.name]
+      const hasOv = Boolean((ov?.mode && (ov?.description || Object.keys(ov?.params ?? {}).length)) || hint)
+
+      const toggleOpen = () => {
+        const next = !open
+        setOpen(next)
+        if (next && !schemaInfo && !loading) {
+          setLoading(true)
+          api(`tool-schema?name=${encodeURIComponent(tool.name)}`)
+            .then(setSchemaInfo)
+            .catch(() => setSchemaInfo({ description: tool.description ?? '', params: [] }))
+            .finally(() => setLoading(false))
+        }
+      }
+
+      const updateToolOv = (nextRule) => {
+        const all = { ...(mode.tools?.overrides ?? {}) }
+        if (!nextRule || (!nextRule.mode && !Object.keys(nextRule.params ?? {}).length)) delete all[tool.name]
+        else all[tool.name] = nextRule
+        patch({ tools: { ...mode.tools, overrides: all } })
+      }
+      const updateParamOv = (paramPath, nextParamRule) => {
+        const cur = { ...(mode.tools?.overrides?.[tool.name] ?? {}) }
+        const params = { ...(cur.params ?? {}) }
+        if (!nextParamRule || !nextParamRule.mode) delete params[paramPath]
+        else params[paramPath] = nextParamRule
+        if (Object.keys(params).length === 0) delete cur.params
+        else cur.params = params
+        updateToolOv(cur)
+      }
+      const updateHint = (val) => {
+        const all = { ...(mode.tools?.outlineHints ?? {}) }
+        if (!val) delete all[tool.name]
+        else all[tool.name] = val
+        patch({ tools: { ...mode.tools, outlineHints: all } })
+      }
+
+      const modes = [['', t.ovDefault], ['replace', t.ovReplace], ['prepend', t.ovPrepend], ['append', t.ovAppend]]
+      return h('div', { style: { borderTop: `1px solid ${tok.border}` } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px' } },
+          h('span', {
+            title: tool.description ? `${tool.name}\n${tool.description}` : tool.name,
+            style: {
+              flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              fontFamily: 'ui-monospace, monospace', fontSize: 12,
+              color: tool.entry ? tok.dim : tok.text,
+            },
+          }, tool.name),
+          hasOv && h('span', {
+            style: {
+              fontSize: 10, padding: '1px 5px', borderRadius: 4, flexShrink: 0,
+              border: `1px solid ${tok.accent}`, color: tok.accent,
+            },
+          }, t.ovEdited),
+          h('button', {
+            type: 'button', onClick: toggleOpen,
+            style: { ...pill(open, true), padding: '1px 6px', fontSize: 10 },
+          }, open ? t.hideText : t.ovEdit),
+          h('span', {
+            style: { flex: '0 0 auto', width: 32, textAlign: 'right', fontSize: 10, color: tok.mute },
+          }, fmtChars(tool.chars || 0)),
+          h(TierButtons, { tool, tier, onSet, t })),
+        open && h('div', {
+          style: { padding: '8px 10px', background: tok.bg, borderTop: `1px solid ${tok.border}`, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 },
         },
-      },
-      h('span', {
-        title: tool.description ? `${tool.name}\n${tool.description}` : tool.name,
-        style: {
-          flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-          fontFamily: 'ui-monospace, monospace', fontSize: 12,
-          color: tool.entry ? tok.dim : tok.text,
-        },
-      }, tool.name),
-      h('span', {
-        style: { flex: '0 0 auto', width: 32, textAlign: 'right', fontSize: 10, color: tok.mute },
-      }, fmtChars(tool.chars || 0)),
-      h(TierButtons, { tool, tier, onSet, t }))
+        tool.entry && h('div', { style: { color: '#e5484d', fontSize: 11 } }, `⚠ ${t.ovCapWarn}`),
+        tier === 'outline' && h('div', null,
+          h('div', { style: { color: tok.dim, fontSize: 11, marginBottom: 4 } }, t.ovOutlineHint),
+          h('input', {
+            value: hint ?? '', placeholder: t.ovOutlineHint,
+            onChange: e => updateHint(e.target.value), style: inputStyle(),
+          })),
+        h('div', null,
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4, flexWrap: 'wrap' } },
+            h('span', { style: { color: tok.dim, fontSize: 11 } }, t.ovToolDesc),
+            modes.map(([k, label]) => h('button', {
+              key: k || 'def', type: 'button',
+              onClick: () => updateToolOv(k ? { ...(ov ?? {}), mode: k, description: ov?.description ?? '' } : { ...(ov ?? {}), mode: undefined, description: undefined }),
+              style: pill((ov?.mode ?? '') === k, true),
+            }, label)),
+            ov?.mode && h('button', {
+              type: 'button', onClick: () => updateToolOv({ ...(ov ?? {}), mode: undefined, description: undefined }),
+              style: { ...pill(false, true), fontSize: 10 },
+            }, t.ovReset)),
+          ov?.mode && h('textarea', {
+            rows: 2, value: ov?.description ?? '', placeholder: t.ovPlaceholder,
+            onChange: e => updateToolOv({ ...(ov ?? {}), mode: ov.mode, description: e.target.value }),
+            style: { ...inputStyle(), resize: 'vertical', fontSize: 12 },
+          }),
+          h('div', { style: { color: tok.mute, fontSize: 11, marginTop: 4, whiteSpace: 'pre-wrap' } },
+            loading ? t.loading : (schemaInfo?.description || tool.description || t.emptyText))),
+        schemaInfo?.params?.length > 0 && h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('div', { style: { color: tok.dim, fontSize: 11 } }, t.ovParams),
+          schemaInfo.params.map(p => {
+            const pOv = ov?.params?.[p.path]
+            return h('div', { key: p.path, style: { padding: '6px 8px', border: `1px solid ${tok.border}`, borderRadius: 6 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 } },
+                h('span', { style: { fontFamily: 'ui-monospace, monospace', fontSize: 11, fontWeight: 600 } }, p.path),
+                p.type && h('span', { style: { fontSize: 10, color: tok.dim, background: tok.bg2, padding: '1px 4px', borderRadius: 4 } }, p.type),
+                p.required && h('span', { style: { fontSize: 10, color: tok.accent } }, t.ovRequired),
+                modes.map(([k, label]) => h('button', {
+                  key: k || 'def', type: 'button',
+                  onClick: () => updateParamOv(p.path, k ? { mode: k, description: pOv?.description ?? '' } : null),
+                  style: { ...pill((pOv?.mode ?? '') === k, true), padding: '1px 6px', fontSize: 10 },
+                }, label))),
+              pOv?.mode && h('textarea', {
+                rows: 2, value: pOv?.description ?? '', placeholder: t.ovPlaceholder,
+                onChange: e => updateParamOv(p.path, { mode: pOv.mode, description: e.target.value }),
+                style: { ...inputStyle(), resize: 'vertical', fontSize: 11 },
+              }),
+              h('div', { style: { color: tok.mute, fontSize: 11, marginTop: 2 } }, p.description || t.emptyText))
+          }))))
     }
 
     function ToolGroup(props) {
-      const { group, list, t, tierOf, onSet, onSetGroup } = props
+      const { group, list, t, tierOf, onSet, onSetGroup, mode, patch } = props
       const header = list.length > 1 && h('div', {
         style: {
           display: 'flex', alignItems: 'center', gap: 8, padding: '4px 8px',
@@ -440,7 +556,7 @@ window.__ModuleLoader__.load({
         }, t[value]))))
 
       return h('div', null, header, list.map(tool => h(ToolRow, {
-        key: tool.name, tool, tier: tierOf(tool.name), onSet, t,
+        key: tool.name, tool, tier: tierOf(tool.name), onSet, t, mode, patch,
       })))
     }
 
@@ -588,7 +704,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { maxHeight: 320, overflow: 'auto', border: `1px solid ${tok.border}`, borderRadius: 8 } },
             visible.length === 0 && h('div', { style: { padding: 12, color: tok.dim, fontSize: 12 } }, t.noMatch),
             [...groups.entries()].map(([group, list]) => h(ToolGroup, {
-              key: group, group, list, t, tierOf, onSet: setTier, onSetGroup: setGroup,
+              key: group, group, list, t, tierOf, onSet: setTier, onSetGroup: setGroup, mode, patch,
             }))))),
         sections.length > 0 && h(Field, { label: t.sections }, h('div', null,
           h('div', { style: { color: tok.dim, marginBottom: 6, fontSize: 12, lineHeight: 1.5 } }, t.sectionsHint),
@@ -609,8 +725,24 @@ window.__ModuleLoader__.load({
               const isCtx = part.kind === 'context'
               const key = `${part.kind || 'section'}:${part.name}`
               const auto = !isCtx && autoSet.has(part.name)
-              const isDropped = auto || (isCtx ? droppedCtx : droppedSec).has(part.name)
+              const isReq = isCtx && part.required === true
+              const isComplete = !isCtx && part.complete === true
+              const isPersonaPrefix = !isCtx && part.name === 'deployment:persona-prefix'
+              const isDropped = auto || (!isReq && (isCtx ? droppedCtx : droppedSec).has(part.name))
+              const ovMap = isCtx ? (mode.contexts?.overrides ?? {}) : (mode.sections?.overrides ?? {})
+              const ovRule = ovMap[part.name]
+              const setPartOv = (nextRule) => {
+                const nextMap = { ...ovMap }
+                if (!nextRule || !nextRule.mode) delete nextMap[part.name]
+                else nextMap[part.name] = nextRule
+                patch(isCtx
+                  ? { contexts: { ...(mode.contexts ?? {}), overrides: nextMap } }
+                  : { sections: { ...(mode.sections ?? {}), overrides: nextMap } })
+              }
               const open = expandedSec === key
+              const ovModes = isReq
+                ? [['', t.ovDefault], ['append', t.ovAppend]]
+                : [['', t.ovDefault], ['replace', t.ovReplace], ['prepend', t.ovPrepend], ['append', t.ovAppend]]
               return h('div', { key, style: { borderTop: idx ? `1px solid ${tok.border}` : 'none' } },
                 h('div', {
                   style: {
@@ -621,14 +753,16 @@ window.__ModuleLoader__.load({
                 h('input', {
                   type: 'checkbox',
                   checked: isDropped,
-                  disabled: auto,
-                  title: auto ? t.autoTools : '',
+                  disabled: auto || isReq,
+                  title: auto ? t.autoTools : (isReq ? t.ovRequiredCtxWarn : ''),
                   onChange: event => {
                     const base = isCtx ? droppedCtx : droppedSec
                     const next = new Set(base)
                     if (event.target.checked) next.add(part.name)
                     else next.delete(part.name)
-                    patch(isCtx ? { contexts: { drop: [...next] } } : { sections: { drop: [...next] } })
+                    patch(isCtx
+                      ? { contexts: { ...(mode.contexts ?? {}), drop: [...next] } }
+                      : { sections: { ...(mode.sections ?? {}), drop: [...next] } })
                   },
                 }),
                 h('span', {
@@ -645,6 +779,14 @@ window.__ModuleLoader__.load({
                     border: `1px solid ${tok.accent}`, color: tok.accent,
                   },
                 }, t.autoBadge),
+                ovRule?.mode && h('span', {
+                  style: {
+                    fontSize: 10, padding: '1px 5px', borderRadius: 4, flexShrink: 0,
+                    border: `1px solid ${tok.accent}`, color: tok.accent,
+                  },
+                }, t.ovEdited),
+                isComplete && h('span', { style: { fontSize: 10, color: tok.mute, flexShrink: 0 } }, t.ovReadonly),
+                isReq && h('span', { style: { fontSize: 10, color: '#e5484d', flexShrink: 0 }, title: t.ovRequiredCtxWarn }, `⚠ ${t.ovRequired}`),
                 part.source && h('span', {
                   style: {
                     fontSize: 11, color: tok.dim, background: tok.bg2, padding: '1px 6px', borderRadius: 4,
@@ -658,14 +800,34 @@ window.__ModuleLoader__.load({
                   onClick: () => setExpandedSec(open ? null : key),
                   style: { ...pill(open, true), padding: '1px 7px', fontSize: 11 },
                 }, open ? `${t.hideText} ▴` : `${t.viewText} ▾`)),
-                open && h('pre', {
-                  style: {
-                    margin: 0, padding: '8px 10px', fontSize: 11, lineHeight: 1.5,
-                    fontFamily: 'ui-monospace, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                    background: tok.bg, color: tok.dim, borderTop: `1px solid ${tok.border}`,
-                    maxHeight: 180, overflow: 'auto',
-                  },
-                }, part.text || t.emptyText))
+                open && h('div', { style: { borderTop: `1px solid ${tok.border}`, background: tok.bg } },
+                  isReq && h('div', { style: { padding: '6px 10px 0', fontSize: 11, color: '#e5484d' } }, `⚠ ${t.ovRequiredCtxWarn}`),
+                  isPersonaPrefix
+                    ? h('div', { style: { padding: '6px 10px', fontSize: 11, color: tok.dim } }, t.ovPersonaRedirect)
+                    : (!isComplete && h('div', { style: { padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 6 } },
+                      h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                        ovModes.map(([k, label]) => h('button', {
+                          key: k || 'def', type: 'button', disabled: isDropped,
+                          onClick: () => setPartOv(k ? { mode: k, text: ovRule?.text ?? '' } : null),
+                          style: { ...pill((ovRule?.mode ?? '') === k, true), opacity: isDropped ? .5 : 1 },
+                        }, label)),
+                        ovRule?.mode && h('button', {
+                          type: 'button', disabled: isDropped, onClick: () => setPartOv(null),
+                          style: { ...pill(false, true), fontSize: 10, opacity: isDropped ? .5 : 1 },
+                        }, t.ovReset)),
+                      ovRule?.mode && h('textarea', {
+                        rows: 3, disabled: isDropped, value: ovRule?.text ?? '', placeholder: t.ovPlaceholder,
+                        onChange: e => setPartOv({ mode: ovRule.mode, text: e.target.value }),
+                        style: { ...inputStyle(), resize: 'vertical', fontSize: 12, opacity: isDropped ? .5 : 1 },
+                      }))),
+                  h('pre', {
+                    style: {
+                      margin: 0, padding: '8px 10px', fontSize: 11, lineHeight: 1.5,
+                      fontFamily: 'ui-monospace, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                      color: tok.dim, borderTop: `1px solid ${tok.border}`,
+                      maxHeight: 180, overflow: 'auto',
+                    },
+                  }, part.text || t.emptyText)))
             })))),
         messageKinds.length > 0 && h(Field, { label: t.messages }, h('div', null,
           h('div', { style: { color: tok.dim, marginBottom: 6, fontSize: 12, lineHeight: 1.5 } }, t.messagesHint),
@@ -778,6 +940,11 @@ window.__ModuleLoader__.load({
         if (item.skills?.length) parts.push(`${t.staleSkills}: ${item.skills.join(', ')}`)
         if (item.messages?.length) parts.push(`${t.staleMessages}: ${item.messages.join(', ')}`)
         if (item.model) parts.push(`${t.staleModel}: ${item.model}`)
+        if (item.staleToolOverrides?.length) parts.push(`${t.staleToolOv}: ${item.staleToolOverrides.join(', ')}`)
+        if (item.staleParamOverrides?.length) parts.push(`${t.staleParamOv}: ${item.staleParamOverrides.join(', ')}`)
+        if (item.staleOutlineHints?.length) parts.push(`${t.staleOutlineHints}: ${item.staleOutlineHints.join(', ')}`)
+        if (item.staleSectionOverrides?.length) parts.push(`${t.staleSecOv}: ${item.staleSectionOverrides.join(', ')}`)
+        if (item.staleContextOverrides?.length) parts.push(`${t.staleCtxOv}: ${item.staleContextOverrides.join(', ')}`)
         return parts.join('；')
       }
       const prune = async () => {

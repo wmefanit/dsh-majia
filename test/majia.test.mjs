@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply } from '../index.js'
+import { apply, __test } from '../index.js'
 
 function makeDispatcher() {
   const hooks = new Map()
@@ -19,9 +19,10 @@ function makeDispatcher() {
         if (i >= 0) cur.splice(i, 1)
       }
     },
-    async waterfall(name, payload, base) {
+    async waterfall(name, ...args) {
+      const base = args.pop()
       const list = [...(hooks.get(name) ?? [])]
-      const step = (i) => i < list.length ? list[i](payload, () => step(i + 1)) : base()
+      const step = (i) => i < list.length ? list[i](...args, () => step(i + 1)) : base()
       return step(0)
     },
     async emit(name, payload) {
@@ -63,9 +64,9 @@ function makeStateFile(dir) {
   return file
 }
 
-function makeFakeTools(agents) {
-  const emptyLayer = () => ({ restrictions: { isEmpty: () => true } })
-  const emptyGuard = () => ({ guards: { isEmpty: () => true } })
+function makeFakeTools() {
+  const toolLayers = new Map()
+  const guardLayers = new Map()
   const allDefs = [
     { name: 'bash', description: 'bash', parameters: {} },
     { name: 'read', description: 'read', parameters: {} },
@@ -73,25 +74,23 @@ function makeFakeTools(agents) {
     { name: 'capability', description: 'cap', parameters: {} },
   ]
   return {
-    _toolLayers: new Map(),
-    _guardLayers: new Map(),
-    layers: {
-      chainLayers(agent) { return this._parent._toolLayers.has(agent.id) ? this._parent._toolLayers.get(agent.id) : [emptyLayer()] },
-    },
-    guards: {
-      chainLayers(agent) { return this._parent._guardLayers.get(agent.id) ?? [emptyGuard()] },
-    },
-    init() { this.layers._parent = this; this.guards._parent = this; return this },
+    _toolLayers: toolLayers,
+    _guardLayers: guardLayers,
+    layers: { peek: agent => toolLayers.get(agent.id) },
+    guards: { chainLayers: agent => guardLayers.get(agent.id) ?? [] },
     definitions() { return allDefs },
     register() { return () => {} },
     async resolve({ agent }) {
-      const map = new Map(allDefs.map(d => [d.name, d]))
+      const restrictions = toolLayers.get(agent.id)?.restrictions ?? []
+      const admitted = allDefs.filter(({ name }) => restrictions.every(({ allow, deny }) =>
+        (!allow || allow.has(name)) && !deny?.has(name)))
+      const map = new Map(admitted.map(d => [d.name, d]))
       return { dispose() {}, view: () => new Map(map) }
     },
-  }.init()
+  }
 }
 
-test('subagent inherits parent majia, respects explicit override/off, and skips externally narrowed subagents', async () => {
+test('subagent inherits parent majia, composes with deny lists, and preserves dedicated allowlists', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'majia-test-'))
   try {
     const stateFile = makeStateFile(dir)
@@ -104,12 +103,14 @@ test('subagent inherits parent majia, respects explicit override/off, and skips 
       { id: 'sub-off', session: { header: { id: 'sub-off', origin: 'subagent', parentSession: 'parent-off' } }, ctx: makeDispatcher() },
       { id: 'sub-override', session: { header: { id: 'sub-override', origin: 'subagent', parentSession: 'parent-ro' } }, ctx: makeDispatcher() },
       { id: 'sub-orphan', session: { header: { id: 'sub-orphan', origin: 'subagent', parentSession: 'gone-parent' } }, ctx: makeDispatcher() },
-      { id: 'sub-narrowed-restrict', session: { header: { id: 'sub-narrowed-restrict', origin: 'subagent', parentSession: 'parent-ro' } }, ctx: makeDispatcher() },
+      { id: 'sub-allowlisted', session: { header: { id: 'sub-allowlisted', origin: 'subagent', parentSession: 'parent-ro' } }, ctx: makeDispatcher() },
+      { id: 'sub-denied', session: { header: { id: 'sub-denied', origin: 'subagent', parentSession: 'parent-ro' } }, ctx: makeDispatcher() },
       { id: 'sub-narrowed-guard', session: { header: { id: 'sub-narrowed-guard', origin: 'subagent', parentSession: 'parent-ro' } }, ctx: makeDispatcher() },
       { id: 'normal-with-guard', session: { header: { id: 'normal-with-guard', origin: 'user' } }, ctx: makeDispatcher() },
     ]
-    const tools = makeFakeTools(agents)
-    tools._toolLayers.set('sub-narrowed-restrict', [{ restrictions: { isEmpty: () => false } }])
+    const tools = makeFakeTools()
+    tools._toolLayers.set('sub-allowlisted', { restrictions: [{ allow: new Set(['capability', 'edit']) }] })
+    tools._toolLayers.set('sub-denied', { restrictions: [{ deny: new Set(['read']) }] })
     tools._guardLayers.set('sub-narrowed-guard', [{ guards: { isEmpty: () => false } }])
     tools._guardLayers.set('normal-with-guard', [{ guards: { isEmpty: () => false } }])
 
@@ -138,14 +139,16 @@ test('subagent inherits parent majia, respects explicit override/off, and skips 
     assert.deepEqual(await resolvedNames('sub-off'), ['bash', 'capability', 'edit', 'read'])
     assert.deepEqual(await resolvedNames('sub-override'), ['bash', 'capability', 'edit', 'read'])
     assert.deepEqual(await resolvedNames('sub-orphan'), ['bash', 'capability'])
-    assert.deepEqual(await resolvedNames('sub-narrowed-restrict'), ['bash', 'capability', 'edit', 'read'])
-    // Built-in guards (e.g. dsh-subagent structured_output) do NOT disable majia filtering
+    assert.deepEqual(await resolvedNames('sub-allowlisted'), ['capability', 'edit'])
+    assert.deepEqual(await resolvedNames('sub-denied'), ['capability'])
+    // 内置执行守卫不跳过工具裁剪。
     assert.deepEqual(await resolvedNames('sub-narrowed-guard'), ['capability', 'read'])
     assert.deepEqual(await resolvedNames('normal-with-guard'), ['bash', 'capability'])
 
-    // Corrupt internal shape falls back conservatively and warns once
-    tools._toolLayers.set('sub-narrowed-restrict', null)
-    assert.deepEqual(await resolvedNames('sub-narrowed-restrict'), ['capability', 'read'])
+    // 内部结构变更时继续过滤，只警告一次。
+    tools._toolLayers.set('sub-allowlisted', null)
+    assert.deepEqual(await resolvedNames('sub-allowlisted'), ['capability', 'read'])
+    assert.deepEqual(await resolvedNames('sub-allowlisted'), ['capability', 'read'])
     assert.equal(warnings.length, 1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -159,7 +162,7 @@ test('agent-scoped pre-step filter drops model-selection and skill-catalog appen
     const globalDisp = makeDispatcher()
     const agentCtx = makeDispatcher()
     const agent = { id: 's1', session: { header: { id: 's1', origin: 'user' } }, ctx: agentCtx }
-    const tools = makeFakeTools([agent])
+    const tools = makeFakeTools()
     const ctx = {
       tools,
       systemPrompt: { getSectionOrder: () => 0, section: () => () => {}, context: () => () => {} },
@@ -298,10 +301,23 @@ test('alpha.4 getAll path filters non-resident tools, keeps preset/unscoped view
       { name: 'bash', description: 'run bash', parameters: { type: 'object', properties: {} } },
     ]
     const agent = { id: 'sess-alpha4', session: { header: { origin: 'user' } } }
+    const subDenied = { id: 'sub-alpha4-denied', session: { header: { origin: 'subagent', parentSession: 'sess-alpha4' } } }
+    const subAllowlisted = { id: 'sub-alpha4-allow', session: { header: { origin: 'subagent', parentSession: 'sess-alpha4' } } }
+    const toolLayers = new Map([
+      [subDenied.id, { restrictions: [{ deny: new Set(['read']) }] }],
+      [subAllowlisted.id, { restrictions: [{ allow: new Set(['capability', 'grep']) }] }],
+    ])
+    const allAgents = [agent, subDenied, subAllowlisted]
     let webHandler = null
     const tools = {
+      layers: { peek: scope => toolLayers.get(scope?.id) },
       register: (def) => { defs.push(def); return () => {} },
-      getAll: (scope) => (scope === undefined || scope === agent || scope?.preset) ? defs : [],
+      getAll: (scope) => {
+        if (scope === undefined || scope?.preset) return defs
+        if (!allAgents.includes(scope)) return []
+        const restrictions = toolLayers.get(scope.id)?.restrictions ?? []
+        return defs.filter(({ name }) => restrictions.every(({ allow, deny }) => (!allow || allow.has(name)) && !deny?.has(name)))
+      },
       execute: async () => ({ results: [] }),
     }
     const ctx = {
@@ -309,7 +325,7 @@ test('alpha.4 getAll path filters non-resident tools, keeps preset/unscoped view
       systemPrompt: { getSectionOrder: () => 0, section: () => () => {}, context: () => () => {}, assemble: async () => ({ sections: [] }) },
       webServer: { register: (route) => { webHandler = route.handler; return () => {} } },
       get: (k) => {
-        if (k === 'agents') return { list: () => [agent] }
+        if (k === 'agents') return { list: () => allAgents }
         if (k === 'agentPresets') return {
           list: async () => [{ id: 'standard', name: 'Standard' }],
           acquireScope: async () => ({ key: { preset: 'standard' }, [Symbol.asyncDispose]: async () => {} }),
@@ -340,6 +356,9 @@ test('alpha.4 getAll path filters non-resident tools, keeps preset/unscoped view
 
     // getAll(agent) filters to resident + ENTRY_TOOLS
     assert.deepEqual(tools.getAll(agent).map(d => d.name).sort(), ['capability', 'read'])
+    // getAll(subagent): deny still composes with majia; own allowlist skips majia
+    assert.deepEqual(tools.getAll(subDenied).map(d => d.name).sort(), ['capability'])
+    assert.deepEqual(tools.getAll(subAllowlisted).map(d => d.name).sort(), ['capability', 'grep'])
     // unscoped getAll() is untouched
     assert.deepEqual(tools.getAll().map(d => d.name).sort(), ['bash', 'capability', 'grep', 'read', 'switch_mode'])
 
@@ -401,4 +420,363 @@ test('capability forwards unique call ids across invocations so idempotent tools
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+function stripDescriptions(node) {
+  if (Array.isArray(node)) return node.map(stripDescriptions)
+  if (!node || typeof node !== 'object') return node
+  const out = {}
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'description') continue
+    out[k] = stripDescriptions(v)
+  }
+  return out
+}
+
+test('prompt override helpers handle replace/prepend/append, nested param paths, and strict validation', () => {
+  const { applyTextOverride, flattenParamPaths, applyToolOverrides, validateModes } = __test
+
+  // replace (including empty string), prepend, append
+  assert.equal(applyTextOverride('orig', { mode: 'replace', text: 'new' }), 'new')
+  assert.equal(applyTextOverride('orig', { mode: 'replace', text: '' }), '')
+  assert.equal(applyTextOverride('orig', { mode: 'prepend', text: 'HEAD' }), 'HEAD\norig')
+  assert.equal(applyTextOverride('orig', { mode: 'append', text: 'TAIL' }), 'orig\nTAIL')
+  assert.equal(applyTextOverride('', { mode: 'prepend', text: 'HEAD' }), 'HEAD')
+  assert.equal(applyTextOverride('orig', null), 'orig')
+
+  // nested array/object parameter paths
+  const schema = {
+    type: 'object',
+    properties: {
+      action: { type: 'string', description: 'orig action' },
+      calls: {
+        type: 'array',
+        description: 'orig calls',
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'orig name' },
+            args: { type: 'object', description: 'orig args' },
+          },
+          required: ['name'],
+        },
+      },
+    },
+    required: ['action'],
+  }
+  const paths = flattenParamPaths(schema).map(p => p.path)
+  assert.deepEqual(paths, ['action', 'calls', 'calls.items.properties.name', 'calls.items.properties.args'])
+
+  const overridden = applyToolOverrides('capability', 'raw desc', schema, {
+    tools: {
+      overrides: {
+        capability: {
+          mode: 'append',
+          description: 'EXTRA',
+          params: {
+            action: { mode: 'replace', description: 'new action' },
+            'calls.items.properties.args': { mode: 'prepend', description: 'ARG:' },
+          },
+        },
+      },
+    },
+  })
+  assert.equal(overridden.applied, true)
+  assert.equal(overridden.description, 'raw desc\nEXTRA')
+  assert.equal(overridden.parameters.properties.action.description, 'new action')
+  assert.equal(overridden.parameters.properties.calls.items.properties.args.description, 'ARG:\norig args')
+  // original schema untouched
+  assert.equal(schema.properties.action.description, 'orig action')
+  assert.equal(schema.properties.calls.items.properties.args.description, 'orig args')
+  // stripping descriptions leaves identical structure
+  assert.deepEqual(stripDescriptions(overridden.parameters), stripDescriptions(schema))
+
+  // validateModes rejects invalid mode, forbidden schema fields, dangerous segments, non-string text, required drop/replace
+  const requiredCtx = new Set(['org:identity'])
+  assert.throws(() => validateModes([{ id: 'm1', sections: { overrides: { s1: { mode: 'bogus', text: 'x' } } } }], requiredCtx))
+  assert.throws(() => validateModes([{ id: 'm1', tools: { overrides: { t1: { type: 'string' } } } }], requiredCtx))
+  assert.throws(() => validateModes([{ id: 'm1', tools: { overrides: { t1: { params: { '__proto__.polluted': { mode: 'replace', text: 'x' } } } } } }], requiredCtx))
+  assert.throws(() => validateModes([{ id: 'm1', tools: { overrides: { t1: { params: { 'constructor.prototype': { mode: 'replace', text: 'x' } } } } } }], requiredCtx))
+  assert.throws(() => validateModes([{ id: 'm1', sections: { overrides: { s1: { mode: 'replace', text: 123 } } } }], requiredCtx))
+  assert.throws(() => validateModes([{ id: 'm1', contexts: { drop: ['org:identity'] } }], requiredCtx))
+  assert.throws(() => validateModes([{ id: 'm1', contexts: { overrides: { 'org:identity': { mode: 'replace', text: 'nope' } } } }], requiredCtx))
+  // required context append is allowed
+  assert.doesNotThrow(() => validateModes([{ id: 'm1', contexts: { overrides: { 'org:identity': { mode: 'append', text: 'ok' } } } }], requiredCtx))
+})
+
+test('assemble waterfall & patch apply section/context/tool overrides, preserve ToolDefinition identity, isolate sessions, and expose health/effective/tool-schema', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'majia-ov-'))
+  try {
+    const stateFile = join(dir, 'majia.json')
+    writeFileSync(stateFile, JSON.stringify({
+      default: 'full-ov',
+      active: { 'sess-b': '' },
+      modes: [{
+        id: 'full-ov',
+        name: 'Full Override',
+        persona: 'fallback persona',
+        tools: {
+          default: 'outline',
+          tiers: { bash: 'resident', grep: 'outline' },
+          overrides: {
+            bash: {
+              mode: 'replace',
+              description: 'CUSTOM BASH',
+              params: { command: { mode: 'replace', description: 'CUSTOM CMD' } },
+            },
+            grep: {
+              mode: 'replace',
+              description: 'OVERRIDDEN GREP DESC '.repeat(5),
+            },
+            capability: {
+              mode: 'append',
+              description: 'CAP NOTE',
+            },
+          },
+          outlineHints: {
+            read: 'custom one-liner',
+          },
+        },
+        sections: {
+          drop: [],
+          overrides: {
+            'deployment:persona-prefix': { mode: 'replace', text: 'OVERRIDE PERSONA' },
+            'sec:alpha': { mode: 'prepend', text: 'PRE' },
+            'sec:beta': { mode: 'append', text: 'POST' },
+            'sec:empty': { mode: 'replace', text: '' },
+          },
+        },
+        contexts: {
+          drop: ['org:identity'],
+          overrides: {
+            'org:identity': { mode: 'append', text: 'ORG EXTRA' },
+            'ctx:note': { mode: 'replace', text: 'NEW NOTE' },
+          },
+        },
+      }],
+    }))
+
+    const bashDef = {
+      name: 'bash',
+      description: 'orig bash',
+      parameters: { type: 'object', properties: { command: { type: 'string', description: 'orig cmd' } } },
+    }
+    const grepDef = {
+      name: 'grep',
+      description: 'orig grep desc',
+      parameters: { type: 'object', properties: { pattern: { type: 'string', description: 'orig pat' } } },
+    }
+    const readDef = {
+      name: 'read',
+      description: 'orig read desc',
+      parameters: { type: 'object', properties: { path: { type: 'string', description: 'orig path' } } },
+    }
+    const defs = [bashDef, grepDef, readDef]
+
+    const globalDisp = makeDispatcher()
+    const agentA = { id: 'sess-a', session: { header: { id: 'sess-a', origin: 'user' } }, ctx: makeDispatcher() }
+    const agentB = { id: 'sess-b', session: { header: { id: 'sess-b', origin: 'user' } }, ctx: makeDispatcher() }
+    const agents = [agentA, agentB]
+    let webHandler = null
+
+    const sectionProviders = new Map()
+    const contextProviders = new Map()
+
+    const tools = {
+      layers: { peek: () => undefined },
+      register: (def) => { defs.push(def); return () => {} },
+      getAll: () => defs,
+      execute: async () => ({ results: [{ isError: false, result: { content: [{ type: 'text', text: 'ok' }] } }] }),
+    }
+
+    const systemPrompt = {
+      getSectionOrder: () => 0,
+      section: (spec) => { sectionProviders.set(spec.name, spec); return () => sectionProviders.delete(spec.name) },
+      context: (spec) => { contextProviders.set(spec.name, spec); return () => contextProviders.delete(spec.name) },
+      async assemble(context) {
+        const baseAssembly = {
+          sections: [
+            { name: 'deployment:persona-prefix', text: 'DEFAULT PERSONA' },
+            { name: 'sec:alpha', text: 'ALPHA' },
+            { name: 'sec:beta', text: 'BETA' },
+            { name: 'sec:empty', text: 'NOT EMPTY' },
+          ],
+          contexts: [
+            { name: 'org:identity', text: 'ORG BASE', required: true },
+            { name: 'ctx:note', text: 'OLD NOTE' },
+          ],
+          variables: {},
+        }
+        const transformed = context?.scope
+          ? await globalDisp.waterfall('system-prompt/assemble', baseAssembly, context, async () => baseAssembly)
+          : baseAssembly
+        return {
+          ...transformed,
+          tools: defs.map(d => ({ name: d.name, description: d.description, parameters: structuredClone(d.parameters) })),
+        }
+      },
+    }
+
+    const ctx = {
+      tools,
+      systemPrompt,
+      webServer: { register: (route) => { webHandler = route.handler; return () => {} } },
+      get: (k) => k === 'agents' ? { list: () => agents } : undefined,
+      on: (name, fn, opts) => globalDisp.on(name, fn, opts),
+      effect: (fn) => fn() || (() => {}),
+    }
+    agentA.ctx.systemPrompt = systemPrompt
+    agentB.ctx.systemPrompt = systemPrompt
+
+    await apply(ctx, { stateFile, skillFreePath: false })
+    await globalDisp.emit('agent/created', { agent: agentA })
+    await globalDisp.emit('agent/created', { agent: agentB })
+
+    const callApi = async (method, path, body) => {
+      let status = 0
+      let raw = ''
+      const req = {
+        method,
+        url: path,
+        async *[Symbol.asyncIterator]() { if (body !== undefined) yield Buffer.from(JSON.stringify(body)) },
+      }
+      await webHandler(req, {
+        writeHead: (s) => { status = s },
+        end: (chunk) => { raw = chunk },
+      })
+      return { status, json: JSON.parse(raw) }
+    }
+
+    // health reports assemblePatchInstalled: true
+    const h1 = await callApi('GET', '/majia/api/health')
+    assert.equal(h1.status, 200)
+    assert.equal(h1.json.assemblePatchInstalled, true)
+    const beforeApplied = h1.json.overridesApplied
+
+    // assemble for agentA applies all overrides; agentB (mode '') stays untouched
+    const [asmA, asmB, asmUnscoped] = await Promise.all([
+      ctx.systemPrompt.assemble({ scope: agentA }),
+      ctx.systemPrompt.assemble({ scope: agentB }),
+      ctx.systemPrompt.assemble({}),
+    ])
+
+    const bashA = asmA.tools.find(t => t.name === 'bash')
+    assert.equal(bashA.description, 'CUSTOM BASH')
+    assert.equal(bashA.parameters.properties.command.description, 'CUSTOM CMD')
+    assert.equal(asmA.tools.find(t => t.name === 'capability').description.endsWith('CAP NOTE'), true)
+    // original ToolDefinition identity preserved
+    assert.equal(bashDef.description, 'orig bash')
+    assert.equal(bashDef.parameters.properties.command.description, 'orig cmd')
+    assert.equal(tools.getAll(agentA).find(t => t.name === 'bash'), bashDef)
+
+    // sections & required context rules
+    const secA = Object.fromEntries(asmA.sections.map(s => [s.name, s.text]))
+    assert.equal(secA['deployment:persona-prefix'], 'OVERRIDE PERSONA')
+    assert.equal(secA['sec:alpha'], 'PRE\nALPHA')
+    assert.equal(secA['sec:beta'], 'BETA\nPOST')
+    assert.equal(secA['sec:empty'], '')
+    const ctxA = Object.fromEntries(asmA.contexts.map(c => [c.name, c.text]))
+    assert.equal(ctxA['org:identity'], 'ORG BASE\nORG EXTRA')
+    assert.equal(ctxA['ctx:note'], 'NEW NOTE')
+
+    // agentB (mode '') and unscoped stay untouched
+    assert.equal(asmB.tools.find(t => t.name === 'bash').description, 'orig bash')
+    assert.equal(asmUnscoped.tools.find(t => t.name === 'bash').description, 'orig bash')
+
+    // overridesApplied incremented monotonically
+    const h2 = await callApi('GET', '/majia/api/health')
+    assert.ok(h2.json.overridesApplied > beforeApplied)
+
+    // GET effective?session=sess-a&full=1 includes full text & toolSchemas
+    const effA = await callApi('GET', '/majia/api/effective?session=sess-a&full=1')
+    assert.equal(effA.status, 200)
+    assert.equal(effA.json.toolSchemas.find(t => t.name === 'bash').description, 'CUSTOM BASH')
+    assert.equal(effA.json.sections.find(s => s.name === 'sec:alpha').text, 'PRE\nALPHA')
+    assert.equal(effA.json.contexts.find(c => c.name === 'org:identity').required, true)
+    assert.equal(effA.json.contexts.find(c => c.name === 'org:identity').text, 'ORG BASE\nORG EXTRA')
+
+    // GET tool-schema returns full description + flattened params; GET state omits raw parameters
+    const ts = await callApi('GET', '/majia/api/tool-schema?name=bash&session=sess-a')
+    assert.equal(ts.status, 200)
+    assert.equal(ts.json.description, 'orig bash')
+    assert.deepEqual(ts.json.params.map(p => p.path), ['command'])
+    const st = await callApi('GET', '/majia/api/state?session=sess-a')
+    assert.equal(st.status, 200)
+    assert.equal(st.json.tools.find(t => t.name === 'bash').parameters, undefined)
+
+    // capability describe matches overridden ToolSchema (on outline tool grep)
+    const capDef = defs.find(d => d.name === 'capability')
+    const descRes = await capDef.execute({ action: 'describe', names: ['grep'] }, { agent: agentA })
+    assert.ok(descRes.text.includes('OVERRIDDEN GREP DESC'))
+
+    // outline 3-level fallback: outlineHints > overridden description[:60] > raw description[:60]
+    const outlineProvider = sectionProviders.get('mode:panel-outline')
+    assert.ok(outlineProvider, 'mode:panel-outline section registered')
+    const outlineText = typeof outlineProvider.text === 'function' ? outlineProvider.text(agentA) : outlineProvider.text
+    assert.ok(outlineText.includes('custom one-liner'), 'read uses outlineHints')
+    assert.ok(outlineText.includes('OVERRIDDEN GREP DESC'), 'grep uses overridden description')
+
+    // POST save rejects invalid override atomically (no state or disk mutation)
+    const diskBefore = readFileSync(stateFile, 'utf8')
+    const badSave = await callApi('POST', '/majia/api/save', {
+      modes: [{ id: 'bad', tools: { overrides: { bash: { params: { '__proto__.x': { mode: 'replace', text: 'y' } } } } } }],
+    })
+    assert.equal(badSave.status, 400)
+    assert.equal(readFileSync(stateFile, 'utf8'), diskBefore)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('auditMode and pruneMode cover all 5 stale override fields and respect inv.scoped guard', () => {
+  const { auditMode, pruneMode } = __test
+  const mode = {
+    id: 'm1',
+    tools: {
+      default: 'outline',
+      tiers: { ghost: 'resident' },
+      overrides: {
+        bash: { mode: 'replace', description: 'ok', params: { cmd: { mode: 'replace', description: 'ok' }, deadParam: { mode: 'replace', description: 'x' } } },
+        ghostTool: { mode: 'replace', description: 'x' },
+      },
+      outlineHints: { bash: 'ok', ghostHint: 'x' },
+    },
+    sections: {
+      drop: [],
+      overrides: { 'sec:live': { mode: 'append', text: 'ok' }, 'sec:dead': { mode: 'append', text: 'x' } },
+    },
+    contexts: {
+      drop: [],
+      overrides: { 'ctx:live': { mode: 'append', text: 'ok' }, 'ctx:dead': { mode: 'append', text: 'x' } },
+    },
+  }
+
+  // inv.scoped !== true skips stale checks
+  const unScopedInv = { scoped: false, tools: [], sections: [], skills: [], messageKinds: [], models: [] }
+  assert.equal(auditMode(mode, unScopedInv).total, 0)
+
+  const scopedInv = {
+    scoped: true,
+    tools: [{ name: 'bash', parameters: { type: 'object', properties: { cmd: { type: 'string' } } } }],
+    sections: [{ name: 'sec:live', kind: 'section' }, { name: 'ctx:live', kind: 'context' }],
+    skills: [],
+    messageKinds: [],
+    models: [],
+  }
+  const audit = auditMode(mode, scopedInv)
+  assert.deepEqual(audit.staleToolOverrides, ['ghostTool'])
+  assert.deepEqual(audit.staleParamOverrides, ['bash:deadParam'])
+  assert.deepEqual(audit.staleOutlineHints, ['ghostHint'])
+  assert.deepEqual(audit.staleSectionOverrides, ['sec:dead'])
+  assert.deepEqual(audit.staleContextOverrides, ['ctx:dead'])
+  assert.ok(audit.total >= 6)
+
+  pruneMode(mode, audit)
+  assert.equal(auditMode(mode, scopedInv).total, 0)
+  assert.ok(mode.tools.overrides.bash.params.cmd)
+  assert.equal(mode.tools.overrides.ghostTool, undefined)
+  assert.equal(mode.tools.overrides.bash.params.deadParam, undefined)
+  assert.equal(mode.tools.outlineHints.ghostHint, undefined)
+  assert.equal(mode.sections.overrides['sec:dead'], undefined)
+  assert.equal(mode.contexts.overrides['ctx:dead'], undefined)
 })

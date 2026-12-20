@@ -25,6 +25,208 @@ let locale = resolveLocale()
  */
 const ENTRY_TOOLS = new Set(['capability'])
 const PATCH_MARK = Symbol.for('dsh-majia.patched')
+const ASSEMBLE_PATCH_MARK = Symbol.for('dsh-majia.assemble-patched')
+const OVERRIDE_MODES = new Set(['replace', 'prepend', 'append'])
+const FORBIDDEN_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const FORBIDDEN_SCHEMA_FIELDS = new Set(['type', 'enum', 'required', 'properties', 'additionalProperties', 'name', 'items'])
+
+function applyTextOverride(original, rule) {
+  const base = String(original ?? '')
+  if (!rule || typeof rule !== 'object') return base
+  const mode = rule.mode
+  if (!OVERRIDE_MODES.has(mode)) return base
+  const raw = 'text' in rule ? rule.text : rule.description
+  if (typeof raw !== 'string') return base
+  if (mode === 'replace') return raw
+  if (raw === '') return base
+  if (mode === 'prepend') return base ? `${raw}\n${base}` : raw
+  return base ? `${base}\n${raw}` : raw
+}
+
+function hasDangerousSegment(path) {
+  return String(path ?? '').split('.').some(seg => FORBIDDEN_PARAM_KEYS.has(seg))
+}
+
+function flattenParamPaths(parameters, prefix = '', requiredSet = null) {
+  const out = []
+  if (!parameters || typeof parameters !== 'object') return out
+  const props = parameters.properties
+  if (!props || typeof props !== 'object') return out
+  const req = requiredSet ?? new Set(Array.isArray(parameters.required) ? parameters.required : [])
+  for (const [key, schema] of Object.entries(props)) {
+    if (FORBIDDEN_PARAM_KEYS.has(key) || !schema || typeof schema !== 'object') continue
+    const path = prefix ? `${prefix}.properties.${key}` : key
+    out.push({
+      path,
+      type: Array.isArray(schema.type) ? schema.type.join('|') : String(schema.type ?? ''),
+      required: !prefix && req.has(key),
+      description: String(schema.description ?? ''),
+    })
+    if (schema.properties && typeof schema.properties === 'object') {
+      out.push(...flattenParamPaths(schema, path, new Set(Array.isArray(schema.required) ? schema.required : [])))
+    }
+    if (schema.items && typeof schema.items === 'object' && schema.items.properties) {
+      out.push(...flattenParamPaths(schema.items, `${path}.items`, new Set(Array.isArray(schema.items.required) ? schema.items.required : [])))
+    }
+  }
+  return out
+}
+
+function resolveParamNode(parameters, path) {
+  if (!parameters || typeof parameters !== 'object' || !path || hasDangerousSegment(path)) return null
+  const segs = String(path).split('.').filter(Boolean)
+  if (segs.length === 0) return null
+  let cur = parameters
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i]
+    if (!cur || typeof cur !== 'object') return null
+    if (i === 0 && cur.properties && Object.prototype.hasOwnProperty.call(cur.properties, seg)) {
+      cur = cur.properties[seg]
+    } else if (Object.prototype.hasOwnProperty.call(cur, seg)) {
+      cur = cur[seg]
+    } else {
+      return null
+    }
+  }
+  return cur && typeof cur === 'object' ? cur : null
+}
+
+function applyToolOverrides(toolName, description, parameters, mode) {
+  const rule = mode?.tools?.overrides?.[toolName]
+  if (!rule || typeof rule !== 'object') {
+    return { description: description ?? '', parameters, applied: false }
+  }
+  let nextDesc = description ?? ''
+  let applied = false
+  if (typeof rule.description === 'string' && OVERRIDE_MODES.has(rule.mode) && (rule.mode === 'replace' || rule.description !== '')) {
+    nextDesc = applyTextOverride(nextDesc, { mode: rule.mode, text: rule.description })
+    applied = true
+  }
+  let nextParams = parameters
+  if (rule.params && typeof rule.params === 'object' && parameters && typeof parameters === 'object') {
+    let cloned = null
+    for (const [path, pRule] of Object.entries(rule.params)) {
+      if (!pRule || typeof pRule !== 'object' || !OVERRIDE_MODES.has(pRule.mode)) continue
+      if (typeof pRule.description !== 'string' || (pRule.mode !== 'replace' && pRule.description === '')) continue
+      if (hasDangerousSegment(path)) continue
+      if (!cloned) cloned = structuredClone(parameters)
+      const node = resolveParamNode(cloned, path)
+      if (!node) continue
+      node.description = applyTextOverride(node.description, { mode: pRule.mode, text: pRule.description })
+      applied = true
+    }
+    if (cloned) nextParams = cloned
+  }
+  return { description: nextDesc, parameters: nextParams, applied }
+}
+
+function validateModes(modes, requiredContexts = new Set()) {
+  const ids = new Set()
+  const checkTextRule = (rule, label, textKey) => {
+    if (rule == null) return
+    if (typeof rule !== 'object' || Array.isArray(rule)) throw new Error(`${label} 必须是对象`)
+    if (rule.mode !== undefined && !OVERRIDE_MODES.has(rule.mode)) {
+      throw new Error(`${label}.mode 非法：${String(rule.mode)}（仅支持 replace/prepend/append）`)
+    }
+    if (rule[textKey] !== undefined && typeof rule[textKey] !== 'string') {
+      throw new Error(`${label}.${textKey} 必须是字符串`)
+    }
+    for (const bad of FORBIDDEN_SCHEMA_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(rule, bad)) {
+        throw new Error(`${label} 不允许修改 schema 字段：${bad}`)
+      }
+    }
+  }
+  for (const mode of modes) {
+    if (!mode?.id || ids.has(mode.id)) throw new Error(t('ui.error.missingModeId'))
+    ids.add(mode.id)
+    const secOv = mode.sections?.overrides
+    if (secOv !== undefined) {
+      if (!secOv || typeof secOv !== 'object' || Array.isArray(secOv)) throw new Error(`mode ${mode.id}: sections.overrides 必须是对象`)
+      for (const [name, rule] of Object.entries(secOv)) {
+        checkTextRule(rule, `sections.overrides.${name}`, 'text')
+      }
+    }
+    const ctxDrop = mode.contexts?.drop
+    if (Array.isArray(ctxDrop)) {
+      for (const name of ctxDrop) {
+        if (requiredContexts.has(name)) {
+          throw new Error(`核心运行时上下文 ${name} 为必填项，不允许遮蔽（drop）`)
+        }
+      }
+    }
+    const ctxOv = mode.contexts?.overrides
+    if (ctxOv !== undefined) {
+      if (!ctxOv || typeof ctxOv !== 'object' || Array.isArray(ctxOv)) throw new Error(`mode ${mode.id}: contexts.overrides 必须是对象`)
+      for (const [name, rule] of Object.entries(ctxOv)) {
+        checkTextRule(rule, `contexts.overrides.${name}`, 'text')
+        if (requiredContexts.has(name) && rule?.mode === 'replace') {
+          throw new Error(`核心运行时上下文 ${name} 为必填项，仅允许 append，不允许 replace`)
+        }
+      }
+    }
+    const toolOv = mode.tools?.overrides
+    if (toolOv !== undefined) {
+      if (!toolOv || typeof toolOv !== 'object' || Array.isArray(toolOv)) throw new Error(`mode ${mode.id}: tools.overrides 必须是对象`)
+      for (const [toolName, rule] of Object.entries(toolOv)) {
+        checkTextRule(rule, `tools.overrides.${toolName}`, 'description')
+        if (rule?.params !== undefined) {
+          if (!rule.params || typeof rule.params !== 'object' || Array.isArray(rule.params)) {
+            throw new Error(`tools.overrides.${toolName}.params 必须是对象`)
+          }
+          for (const [path, pRule] of Object.entries(rule.params)) {
+            if (hasDangerousSegment(path)) {
+              throw new Error(`tools.overrides.${toolName}.params 含非法路径：${path}`)
+            }
+            checkTextRule(pRule, `tools.overrides.${toolName}.params.${path}`, 'description')
+          }
+        }
+      }
+    }
+    const hints = mode.tools?.outlineHints
+    if (hints !== undefined) {
+      if (!hints || typeof hints !== 'object' || Array.isArray(hints)) throw new Error(`mode ${mode.id}: tools.outlineHints 必须是对象`)
+      for (const [toolName, text] of Object.entries(hints)) {
+        if (typeof text !== 'string') throw new Error(`tools.outlineHints.${toolName} 必须是字符串`)
+      }
+    }
+  }
+}
+
+function applyPresentationOverrides(presentation, mode, toolNames = [], sectionNames = []) {
+  if (!presentation || !mode) return presentation
+  const secDrop = new Set(mode.sections?.drop ?? [])
+  const ctxDrop = new Set(mode.contexts?.drop ?? [])
+  const autoDropped = new Set(autoDropForMode(mode, toolNames, sectionNames))
+  const secOv = mode.sections?.overrides ?? {}
+  const ctxOv = mode.contexts?.overrides ?? {}
+  let changed = false
+
+  if (Array.isArray(presentation.sections)) {
+    for (const sec of presentation.sections) {
+      if (!sec?.name || sec.complete === true) continue
+      if (secDrop.has(sec.name) || autoDropped.has(sec.name)) continue
+      const rule = secOv[sec.name]
+      if (!rule || !OVERRIDE_MODES.has(rule.mode) || typeof rule.text !== 'string' || (rule.mode !== 'replace' && rule.text === '')) continue
+      const next = applyTextOverride(sec.text, rule)
+      if (next !== sec.text) { sec.text = next; changed = true }
+    }
+  }
+  if (Array.isArray(presentation.contexts)) {
+    for (const ctxItem of presentation.contexts) {
+      if (!ctxItem?.name) continue
+      const isReq = ctxItem.required === true
+      if (!isReq && ctxDrop.has(ctxItem.name)) continue
+      const rule = ctxOv[ctxItem.name]
+      if (!rule || !OVERRIDE_MODES.has(rule.mode) || typeof rule.text !== 'string' || (rule.mode !== 'replace' && rule.text === '')) continue
+      if (isReq && rule.mode !== 'append') continue
+      const next = applyTextOverride(ctxItem.text, rule)
+      if (next !== ctxItem.text) { ctxItem.text = next; changed = true }
+    }
+  }
+  if (changed) assembleStats.overridesApplied += 1
+  return presentation
+}
 
 /** 马甲定义与当前会话的选择。都是派生缓存，真源在 stateFile。 */
 let state = { modes: [], active: {}, default: '' }
@@ -64,15 +266,20 @@ function effectiveModeId(sessionId, ctx = runtimeCtx) {
   return state.default ?? ''
 }
 
-/** 外部（spawn 方）已通过 restrict 收窄过工具的子代理，不再二次裁剪。
- * 不检查 tools.guards：dsh-subagent 会给每个子代理挂 structured_output 守卫，那不是工具收窄。
+/** 只有子代理自己的 restrict 白名单代表专用工具集，不再二次裁剪。
+ * 继承的限制、Timeline 等插件追加的 deny 和执行守卫均由 DSH 保留，不因此跳过马甲。
  */
-function isExternallyNarrowed(ctx, agent) {
+function hasOwnToolAllowlist(ctx, agent) {
   if (agent?.session?.header?.origin !== 'subagent') return false
   try {
-    const toolLayers = ctx.tools?.layers?.chainLayers?.(agent)
-    if (!Array.isArray(toolLayers)) throw new Error('unexpected tools.layers shape')
-    return toolLayers.some(layer => !layer.restrictions.isEmpty())
+    const layers = ctx.tools?.layers
+    if (typeof layers?.peek !== 'function') throw new Error('unexpected tools.layers shape')
+    const layer = layers.peek(agent)
+    if (layer === undefined) return false
+    for (const rule of layer.restrictions.values()) {
+      if (rule.allow instanceof Set) return true
+    }
+    return false
   } catch (error) {
     if (!warnedNarrowCheck) {
       warnedNarrowCheck = true
@@ -188,9 +395,34 @@ function auditMode(mode, inv) {
   const staleMessages = uniq((mode.messages?.drop ?? []).filter(name => !kinds.has(name)))
   const modelKey = mode.model?.provider && mode.model?.model ? `${mode.model.provider}/${mode.model.model}` : ''
   const staleModel = modelKey && models.size > 0 && !models.has(modelKey) ? modelKey : ''
+  const toolMap = new Map((inv.tools ?? []).map(item => [item.name, item]))
+  const staleToolOverrides = complete ? uniq(Object.keys(t.overrides ?? {}).filter(name => !tools.has(name))) : []
+  const staleParamOverrides = []
+  if (complete && t.overrides && typeof t.overrides === 'object') {
+    for (const [toolName, rule] of Object.entries(t.overrides)) {
+      const def = toolMap.get(toolName)
+      if (!def || !rule?.params || typeof rule.params !== 'object') continue
+      for (const path of Object.keys(rule.params)) {
+        if (hasDangerousSegment(path) || !resolveParamNode(def.parameters, path)) {
+          staleParamOverrides.push(`${toolName}:${path}`)
+        }
+      }
+    }
+    staleParamOverrides.sort()
+  }
+  const staleOutlineHints = complete ? uniq(Object.keys(t.outlineHints ?? {}).filter(name => !tools.has(name))) : []
+  const staleSectionOverrides = complete ? uniq(Object.keys(mode.sections?.overrides ?? {}).filter(name => !sections.has(name))) : []
+  const staleContextOverrides = complete ? uniq(Object.keys(mode.contexts?.overrides ?? {}).filter(name => !sections.has(name))) : []
   const total = staleTools.length + staleSections.length + staleContexts.length
     + staleSkills.length + staleMessages.length + (staleModel ? 1 : 0)
-  return { tools: staleTools, sections: staleSections, contexts: staleContexts, skills: staleSkills, messages: staleMessages, model: staleModel, total }
+    + staleToolOverrides.length + staleParamOverrides.length + staleOutlineHints.length
+    + staleSectionOverrides.length + staleContextOverrides.length
+  return {
+    tools: staleTools, sections: staleSections, contexts: staleContexts,
+    skills: staleSkills, messages: staleMessages, model: staleModel,
+    staleToolOverrides, staleParamOverrides, staleOutlineHints,
+    staleSectionOverrides, staleContextOverrides, total,
+  }
 }
 
 /** 按审计结果把失效项从马甲定义里删掉。 */
@@ -206,8 +438,21 @@ function pruneMode(mode, audit) {
       .map(rule => ({ ...rule, match: (rule.match ?? []).filter(name => !gone.has(name)) }))
       .filter(rule => (rule.match ?? []).length > 0)
   }
+  if (t.overrides) {
+    for (const name of audit.staleToolOverrides ?? []) delete t.overrides[name]
+    for (const entry of audit.staleParamOverrides ?? []) {
+      const at = entry.indexOf(':')
+      if (at <= 0) continue
+      const toolName = entry.slice(0, at)
+      const path = entry.slice(at + 1)
+      if (t.overrides[toolName]?.params) delete t.overrides[toolName].params[path]
+    }
+  }
+  if (t.outlineHints) for (const name of audit.staleOutlineHints ?? []) delete t.outlineHints[name]
   if (Array.isArray(mode.sections?.drop)) mode.sections.drop = mode.sections.drop.filter(name => !audit.sections.includes(name))
+  if (mode.sections?.overrides) for (const name of audit.staleSectionOverrides ?? []) delete mode.sections.overrides[name]
   if (Array.isArray(mode.contexts?.drop)) mode.contexts.drop = mode.contexts.drop.filter(name => !audit.contexts.includes(name))
+  if (mode.contexts?.overrides) for (const name of audit.staleContextOverrides ?? []) delete mode.contexts.overrides[name]
   if (Array.isArray(mode.skills?.allow)) mode.skills.allow = mode.skills.allow.filter(name => !audit.skills.includes(name))
   if (Array.isArray(mode.messages?.drop)) mode.messages.drop = mode.messages.drop.filter(name => !audit.messages.includes(name))
   if (audit.model) mode.model = { provider: '', model: '' }
@@ -352,6 +597,7 @@ function listTools(ctx) {
       byName.set(def.name, {
         name: def.name,
         description: String(def.description ?? '').slice(0, 160),
+        parameters: def.parameters,
         chars: JSON.stringify({ description: def.description, parameters: def.parameters }).length,
         entry: ENTRY_TOOLS.has(def.name),
       })
@@ -379,6 +625,8 @@ async function listSections(ctx) {
           source: sectionSource(part.name),
           chars: text.length,
           text: text.slice(0, 4000),
+          ...(part.required === true ? { required: true } : {}),
+          ...(part.complete === true ? { complete: true } : {}),
         })
       }
     }
@@ -515,9 +763,12 @@ async function syncPrompt(ctx, agent) {
     }
   }
 
-  // 人格：有就替换掉部署人格，两段不留。
-  if (mode.persona) {
+  // 人格：新字段 sections.overrides['deployment:persona-prefix'] 优先；否则沿用 mode.persona。
+  const hasPrefixOverride = Boolean(mode.sections?.overrides?.['deployment:persona-prefix']?.text)
+  if (mode.persona && !hasPrefixOverride) {
     add('deployment:persona-prefix', mode.persona, ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'))
+    add('deployment:persona-suffix', '', ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'))
+  } else if (mode.persona && hasPrefixOverride) {
     add('deployment:persona-suffix', '', ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'))
   }
   // 收起的 system 段落：手动勾的 + 相关工具全部不常驻的 tool:* 段。
@@ -531,8 +782,10 @@ async function syncPrompt(ctx, agent) {
     if (name === 'skills:catalog' || name === 'mode:panel-outline') continue
     add(name, '', 0)
   }
-  // 收起的 user 运行时上下文：同作用域空文本遮蔽。
+  // 收起的 user 运行时上下文：同作用域空文本遮蔽（required: true 核心上下文不允许遮蔽）。
+  const requiredCtxNames = new Set((cache.sections ?? []).filter(p => p.kind === 'context' && p.required === true).map(p => p.name))
   for (const name of mode.contexts?.drop ?? []) {
+    if (requiredCtxNames.has(name)) continue
     try { disposers.push(agent.ctx.systemPrompt.context({ name, text: '', order: 0 })) } catch (error) {
       ctx.logger?.warn?.(t('ui.error.contextScope', { name, error: error?.message ?? error }))
     }
@@ -573,12 +826,19 @@ async function switchMode(ctx, sessionId, modeId) {
 
 function outlineText(ctx, agent) {
   const lines = []
+  const mode = agent ? modeOf(agent) : undefined
+  const hints = mode?.tools?.outlineHints ?? {}
   try {
     for (const def of visibleDefinitions(ctx, agent)) {
       if (tierOf(agent, def.name) !== 'outline') continue
-      // 大纲的目的是省 token：只给一句提示，完整参数留给 capability 的 describe。
-      const brief = String(def.description ?? '').replace(/\s+/g, ' ').trim()
-      const hint = brief.length > 60 ? `${brief.slice(0, 60)}…` : brief
+      // 大纲单行摘要三级优先级：outlineHints[name] → 覆写后 description 前 60 字 → 原 description 前 60 字。
+      const customHint = typeof hints[def.name] === 'string' ? hints[def.name].replace(/\s+/g, ' ').trim() : ''
+      let hint = customHint
+      if (!hint) {
+        const ov = applyToolOverrides(def.name, def.description, def.parameters, mode)
+        const brief = String(ov.description ?? '').replace(/\s+/g, ' ').trim()
+        hint = brief.length > 60 ? `${brief.slice(0, 60)}…` : brief
+      }
       lines.push(hint ? t('msg.outlineLine', { name: def.name, hint }) : t('msg.outlineLineBare', { name: def.name }))
     }
   } catch { /* 拿不到清单就只给说明 */ }
@@ -595,8 +855,100 @@ function outlineText(ctx, agent) {
 
 /** resolve 过滤器的运行统计：面板和 health 接口靠它确认补丁还活着。 */
 const stats = { resolves: 0, filtered: 0, reinstalls: 0, lastAt: 0, lastAgent: '', lastMode: '', lastBefore: 0, lastAfter: 0 }
+/** assemble 包装器的运行统计。 */
+const assembleStats = { overridesApplied: 0 }
 /** 当前过滤层的链路状态，只读。 */
 let filterState = null
+
+/**
+ * 在 ctx.systemPrompt.assemble 上装 ToolSchema 覆写层（方案 C）。
+ * - 只改返回副本里的 tools: ToolSchema[]，绝不碰 ToolDefinition 对象引用（保护 ToolStep.declares 的 === 校验）。
+ * - 异步重入防护用 context 对象本身作 WeakSet key，绝不用 scope/agent，避免并发请求互相跳过。
+ * - 无 context.scope 或解析不到 agent 时直通，避免污染全局发现调用。
+ */
+function installAssemblePatch(ctx) {
+  const sp = ctx.systemPrompt
+  if (!sp || typeof sp.assemble !== 'function') return null
+  const owner = methodOwner(sp, 'assemble')
+  if (!owner) return null
+  const desc = Object.getOwnPropertyDescriptor(owner, 'assemble')
+  if (desc?.get?.[ASSEMBLE_PATCH_MARK]) return null
+  const native = owner.assemble
+  if (typeof native !== 'function') return null
+
+  let inner = native
+  const stack = []
+  const inFlight = new WeakSet()
+
+  const wrapper = async function (context) {
+    const tracked = context !== null && typeof context === 'object'
+    if (tracked && inFlight.has(context)) return native.call(this, context)
+    if (tracked) inFlight.add(context)
+    try {
+      const result = await inner.call(this, context)
+      const scope = context?.scope
+      if (!scope || !result) return result
+      const agent = scope.id ? scope : findAgent(ctx, scope)
+      const mode = agent ? modeOf(agent) : undefined
+      if (!mode) return result
+
+      let nextTools = result.tools
+      let toolsChanged = false
+      if (Array.isArray(result.tools) && mode.tools?.overrides && typeof mode.tools.overrides === 'object') {
+        const mapped = result.tools.map(schema => {
+          if (!schema?.name) return schema
+          const ov = applyToolOverrides(schema.name, schema.description, schema.parameters, mode)
+          if (!ov.applied) return schema
+          toolsChanged = true
+          return { ...schema, description: ov.description, parameters: ov.parameters }
+        })
+        if (toolsChanged) {
+          nextTools = mapped
+          assembleStats.overridesApplied += 1
+        }
+      }
+      return toolsChanged ? { ...result, tools: nextTools } : result
+    } finally {
+      if (tracked) inFlight.delete(context)
+    }
+  }
+  wrapper[ASSEMBLE_PATCH_MARK] = true
+  const getter = () => wrapper
+  getter[ASSEMBLE_PATCH_MARK] = true
+
+  Object.defineProperty(owner, 'assemble', {
+    configurable: true,
+    enumerable: desc?.enumerable ?? false,
+    get: getter,
+    set: (next) => {
+      if (typeof next !== 'function') return
+      if (next === wrapper) {
+        if (stack.length > 0) inner = stack.pop()
+        return
+      }
+      stack.push(inner)
+      inner = next
+    },
+  })
+
+  return {
+    owner,
+    restore: () => {
+      const now = Object.getOwnPropertyDescriptor(owner, 'assemble')
+      if (!now?.get?.[ASSEMBLE_PATCH_MARK]) return
+      if (desc) Object.defineProperty(owner, 'assemble', desc)
+      else delete owner.assemble
+    },
+  }
+}
+
+function isAssemblePatchInstalled(ctx) {
+  const sp = ctx.systemPrompt
+  if (!sp) return false
+  const owner = methodOwner(sp, 'assemble')
+  const d = owner ? Object.getOwnPropertyDescriptor(owner, 'assemble') : undefined
+  return Boolean(d?.get?.[ASSEMBLE_PATCH_MARK])
+}
 
 /** 0.2.2 用 resolve；0.2.3-alpha.3+ 移除 resolve，改用 getAll。 */
 function filterMethod(tools) {
@@ -643,7 +995,7 @@ function installResolveFilter(ctx) {
       if (agent) baseline.set(agent, new Set(full.keys()))
       stats.resolves++
       const mode = modeOf(agent)
-      if (!mode || isExternallyNarrowed(ctx, agent)) {
+      if (!mode || hasOwnToolAllowlist(ctx, agent)) {
         stats.lastAt = Date.now()
         stats.lastAgent = agent?.id ?? ''
         stats.lastMode = ''
@@ -707,7 +1059,7 @@ function installResolveFilter(ctx) {
       baseline.set(agent, new Set(list.map(def => def.name)))
       stats.resolves++
       const mode = modeOf(agent)
-      if (!mode || isExternallyNarrowed(ctx, agent)) {
+      if (!mode || hasOwnToolAllowlist(ctx, agent)) {
         stats.lastAt = Date.now()
         stats.lastAgent = agent.id
         stats.lastMode = ''
@@ -885,6 +1237,25 @@ export async function apply(ctx, config = {}) {
   // 工具准入：只留常驻。
   const installed = installResolveFilter(ctx)
   if (installed) ctx.effect(() => () => installed.restore())
+  // ToolSchema 覆写层：仅改 assemble 返回副本里的 tools，不碰 ToolDefinition 引用。
+  const assembleInstalled = installAssemblePatch(ctx)
+  if (assembleInstalled) ctx.effect(() => () => assembleInstalled.restore())
+
+  // System 提示段与 User 上下文覆写：走 system-prompt/assemble waterfall，用 WeakSet 防双挂重复执行。
+  const handledAssemblies = new WeakSet()
+  const presentationFilter = async (assembly, context, next) => {
+    const out = await next()
+    if (!out || handledAssemblies.has(out)) return out
+    const scope = context?.scope
+    if (!scope) return out
+    const agent = scope.id ? scope : findAgent(ctx, scope)
+    const mode = agent ? modeOf(agent) : undefined
+    if (!mode) return out
+    handledAssemblies.add(out)
+    const toolNames = visibleDefinitions(ctx, agent).map(def => def.name)
+    const sectionNames = (out.sections ?? []).map(s => s.name)
+    return applyPresentationOverrides(out, mode, toolNames, sectionNames)
+  }
 
   // 用户消息注入拦截：技能目录裁剪 + 按 source.kind 屏蔽动态用户消息。
   // prepend: 必须排到最外层。其他插件（如 dsh-tool-skill / dsh-agent 的 model-selection）
@@ -908,6 +1279,7 @@ export async function apply(ctx, config = {}) {
   // 同时给每个新建 agent 的作用域挂上同款消息过滤，压过 agentCtx 自己注册的 pre-step 钩子。
   ctx.on('agent/created', async ({ agent }) => {
     agent?.ctx?.on?.('agent/pre-step', messageFilter, { prepend: true })
+    agent?.ctx?.on?.('system-prompt/assemble', presentationFilter)
     await ready
     ensureResolveFilter(ctx)
     if (skillFreePath) patchSkillTools(ctx, agent)
@@ -918,6 +1290,7 @@ export async function apply(ctx, config = {}) {
   })
 
   ctx.on('agent/pre-step', messageFilter, { prepend: true })
+  ctx.on('system-prompt/assemble', presentationFilter)
 
   // 工具树变了就丢掉工具/段落缓存；后台预热一次，界面首开不等。
   ctx.on('tools/change', () => {
@@ -1052,9 +1425,12 @@ export async function apply(ctx, config = {}) {
       }
 
       if (action === 'describe') {
-        // 紧凑 JSON：去掉缩进换行，参数、枚举、默认值一条不少。
-        const parts = runnable.map(({ name, def }) =>
-          t('msg.describeBlock', { name, description: def.description ?? '', schema: JSON.stringify(def.parameters ?? {}) }))
+        // 紧凑 JSON：去掉缩进换行，参数、枚举、默认值一条不少；同步应用当前马甲覆写。
+        const curMode = agent ? modeOf(agent) : undefined
+        const parts = runnable.map(({ name, def }) => {
+          const ov = applyToolOverrides(name, def.description, def.parameters, curMode)
+          return t('msg.describeBlock', { name, description: ov.description ?? '', schema: JSON.stringify(ov.parameters ?? {}) })
+        })
         const text = [...parts, ...blocked].join('\n\n')
         return { text: text || t('msg.describeEmpty') }
       }
@@ -1120,9 +1496,29 @@ export async function apply(ctx, config = {}) {
             ok: true,
             filterMethod: method,
             patchInstalled: Boolean(d?.get?.[PATCH_MARK]),
+            assemblePatchInstalled: isAssemblePatchInstalled(ctx),
+            overridesApplied: assembleStats.overridesApplied,
             innerIsNative: filterState?.innerIsNative() ?? null,
             outerLayers: filterState?.depth() ?? 0,
             stats,
+          })
+          return
+        }
+        // 按需返回单个工具的完整原始 description 与扁平参数路径（无 session 时返回原始基线）。
+        if (req.method === 'GET' && action === 'tool-schema') {
+          const toolName = url.searchParams.get('name') ?? ''
+          if (!toolName) { send(400, { ok: false, error: 'missing name' }); return }
+          const agent = session ? findAgent(ctx, session) : undefined
+          const defs = agent ? visibleDefinitions(ctx, agent) : readToolDefs(ctx.tools)
+          const def = (defs ?? []).find(d => d?.name === toolName)
+          if (!def) { send(404, { ok: false, error: `unknown tool: ${toolName}` }); return }
+          const parameters = def.parameters ?? {}
+          send(200, {
+            ok: true,
+            name: def.name,
+            description: String(def.description ?? ''),
+            parameters,
+            params: flattenParamPaths(parameters),
           })
           return
         }
@@ -1147,13 +1543,15 @@ export async function apply(ctx, config = {}) {
               .filter(name => name.startsWith('tool:'))
               .filter(name => relatedTools(`tool:${name.slice(5).split(':')[0]}`, toolNames).length === 0),
             ...inv,
+            tools: (inv.tools ?? []).map(({ parameters: _p, ...rest }) => rest),
           })
           return
         }
         // 这个会话实际会拿到哪些工具（走真实的 resolve 链，含别的插件的过滤）。
         if (req.method === 'GET' && action === 'effective') {
           const agent = findAgent(ctx, session)
-          if (!agent) { send(200, { ok: true, mode: '', tools: [], note: 'no-agent' }); return }
+          if (!agent) { send(200, { ok: true, mode: '', tools: [], toolSchemas: [], sections: [], contexts: [], note: 'no-agent' }); return }
+          const full = url.searchParams.get('full') === '1'
           let tools = []
           if (typeof ctx.tools?.resolve === 'function') {
             // resolve 的上下文要和 agent loop 一致：agent + 当前模型选择 + signal。
@@ -1168,17 +1566,29 @@ export async function apply(ctx, config = {}) {
           } else if (typeof ctx.tools?.getAll === 'function') {
             tools = (ctx.tools.getAll(agent) ?? []).map(def => def.name).sort()
           }
-          // 提示段也一并给出来，方便确认人格替换和段落遮蔽是否生效。
+          // 提示段、上下文与实际发给模型的 ToolSchema 一并给出；每次传新对象 { scope: agent }。
           let sections = []
+          let contexts = []
+          let toolSchemas = []
           try {
             const assembly = await ctx.systemPrompt.assemble({ scope: agent })
             sections = (assembly.sections ?? []).map(part => ({
               name: part.name,
               chars: (part.text ?? '').length,
               preview: (part.text ?? '').slice(0, 40),
+              ...(part.complete === true ? { complete: true } : {}),
+              ...(full ? { text: part.text ?? '' } : {}),
             }))
+            contexts = (assembly.contexts ?? []).map(part => ({
+              name: part.name,
+              chars: (part.text ?? '').length,
+              preview: (part.text ?? '').slice(0, 40),
+              ...(part.required === true ? { required: true } : {}),
+              ...(full ? { text: part.text ?? '' } : {}),
+            }))
+            toolSchemas = Array.isArray(assembly.tools) ? assembly.tools : []
           } catch { /* 组装失败就只给工具 */ }
-          send(200, { ok: true, mode: effectiveModeId(session), tools, sections })
+          send(200, { ok: true, mode: effectiveModeId(session), tools, toolSchemas, sections, contexts })
           return
         }
         // 诊断：按模型的方式调一个工具，验证「按需加载」链路（注册表路径）。tool 默认 capability。
@@ -1231,17 +1641,22 @@ export async function apply(ctx, config = {}) {
         if (req.method === 'POST' && action === 'save') {
           const body = JSON.parse(await readBody(req) || '{}')
           const modes = Array.isArray(body.modes) ? body.modes : []
-          const ids = new Set()
-          for (const mode of modes) {
-            if (!mode?.id || ids.has(mode.id)) throw new Error(t('ui.error.missingModeId'))
-            ids.add(mode.id)
+          const requiredCtx = new Set((cache.sections ?? []).filter(p => p.kind === 'context' && p.required === true).map(p => p.name))
+          try {
+            validateModes(modes, requiredCtx)
+          } catch (error) {
+            send(400, { ok: false, error: String(error?.message ?? error) })
+            return
           }
+          const ids = new Set(modes.map(m => m.id))
           state.modes = modes
           for (const [key, value] of Object.entries(state.active)) {
             if (value && !ids.has(value)) delete state.active[key]
           }
           if (state.default && !ids.has(state.default)) state.default = ''
           await saveState()
+          cache.tools = null
+          cache.sections = null
           for (const agent of liveAgents(ctx)) await syncPrompt(ctx, agent)
           send(200, { ok: true, modes: state.modes })
           return
@@ -1336,4 +1751,8 @@ async function readBody(req) {
 }
 
 /** 纯函数导出，给自测脚本用。 */
-export const __test = { autoDropForMode, auditMode, pruneMode, relatedTools, tierOfMode }
+export const __test = {
+  autoDropForMode, auditMode, pruneMode, relatedTools, tierOfMode,
+  applyTextOverride, flattenParamPaths, resolveParamNode, applyToolOverrides,
+  applyPresentationOverrides, validateModes,
+}
