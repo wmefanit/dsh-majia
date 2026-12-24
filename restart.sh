@@ -2,6 +2,13 @@
 # 重启 dsh web 并等它就绪。用法：bash restart.sh
 set -euo pipefail
 
+# 防自杀加固：本脚本会 TERM 宿主 dsh web，宿主退出可能连带清理同会话的调用链进程。
+# 若自己不是会话组长，用 setsid 脱离宿主会话重执自身；--wait 透传输出与退出码，调用方用法不变。
+SESS="$(ps -o sess= -p $$ 2>/dev/null | tr -d '[:space:]' || true)"
+if [ -n "$SESS" ] && [ "$SESS" != "$$" ]; then
+  exec setsid --wait bash "${BASH_SOURCE[0]}" "$@"
+fi
+
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 . "$NVM_DIR/nvm.sh" >/dev/null 2>&1
 nvm use 26.14.0 >/dev/null 2>&1
