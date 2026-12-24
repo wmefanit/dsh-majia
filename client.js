@@ -28,7 +28,12 @@ window.__ModuleLoader__.load({
         autoTools: '相关工具全部不常驻时，自动隐藏它的提示段',
         autoBadge: '自动',
         secSys: 'System', secCtx: 'User上下文',
-        messages: '动态用户消息', messagesHint: '运行中按条件塞进对话的 user 角色消息（无静态正文可预览），勾掉则在 pre-step 拦截丢弃',
+        messages: '动态用户消息', messagesHint: '运行中塞进对话的 user 消息：勾掉＝丢弃；点「编辑文案」可替换/前插/后追加；下方可加自定义纸条',
+        msgBuiltin: '内置', msgOverrideWarn: '系统核心消息：改文案可能影响运行行为，拿不准就点恢复默认',
+        msgDroppedHint: '该种类已被勾掉丢弃，覆写不会生效；先取消勾选',
+        msgCustom: '自定义纸条：本马甲自动塞给模型', msgCustomAdd: '＋ 新增纸条',
+        msgCustomPh: '要注入的内容，写短一点省 token…', msgTimingEvery: '每次请求', msgTimingFirst: '仅新回合首步',
+        msgOn: '启用', msgOff: '停用', msgDel: '删除',
         viewText: '内容', hideText: '收起', emptyText: '（当前为空）',
         resident: '常驻', outline: '大纲', hidden: '收起', entry: '入口',
         empty: '还没有马甲。点下面按钮导入 3 套常用模板，或打开配置面板自定义。',
@@ -50,7 +55,7 @@ window.__ModuleLoader__.load({
         ovRequiredCtxWarn: '核心上下文：仅允许在末尾追加，禁止隐藏或整段替换',
         ovCapWarn: 'capability 是调用收起能力的入口，误改说明可能导致模型不会调用收起工具',
         ovPersonaRedirect: '人格设置统一在上方「人格」框编辑',
-        staleToolOv: '工具文案覆写', staleParamOv: '参数文案覆写', staleOutlineHints: '大纲摘要', staleSecOv: '提示段覆写', staleCtxOv: '上下文覆写',
+        staleToolOv: '工具文案覆写', staleParamOv: '参数文案覆写', staleOutlineHints: '大纲摘要', staleSecOv: '提示段覆写', staleCtxOv: '上下文覆写', staleMsgOv: '消息覆写',
       },
       en: {
         mode: 'Majia', def: 'Default', defDesc: 'Full tools & deployment persona', title: 'Majia', add: 'New majia',
@@ -70,7 +75,12 @@ window.__ModuleLoader__.load({
         autoTools: 'Auto-hide a tool section when none of its tools is resident',
         autoBadge: 'auto',
         secSys: 'System', secCtx: 'User context',
-        messages: 'Dynamic user msgs', messagesHint: 'Runtime user-role injections (no static preview); ticked kinds are dropped in pre-step',
+        messages: 'Dynamic user msgs', messagesHint: 'Runtime user-role messages: tick to drop; Edit text to replace/prepend/append; add custom notes below',
+        msgBuiltin: 'core', msgOverrideWarn: 'Core runtime message: editing may change behavior; use Reset if unsure',
+        msgDroppedHint: 'Kind is dropped; overrides have no effect until unticked',
+        msgCustom: 'Custom notes: injected for this majia', msgCustomAdd: '+ Add note',
+        msgCustomPh: 'Text to inject; keep it short to save tokens…', msgTimingEvery: 'Every request', msgTimingFirst: 'First step of turn',
+        msgOn: 'on', msgOff: 'off', msgDel: 'Delete',
         viewText: 'Text', hideText: 'Hide', emptyText: '(empty)',
         resident: 'Resident', outline: 'Outline', hidden: 'Hidden', entry: 'entry',
         empty: 'No majia yet. Load the 3 starter presets below, or open the editor.',
@@ -92,7 +102,7 @@ window.__ModuleLoader__.load({
         ovRequiredCtxWarn: 'Required context: append only; drop and replace are blocked',
         ovCapWarn: 'capability is the entry for withheld tools; altering its text may confuse the model',
         ovPersonaRedirect: 'Edit persona in the Persona field above',
-        staleToolOv: 'tool overrides', staleParamOv: 'param overrides', staleOutlineHints: 'outline hints', staleSecOv: 'section overrides', staleCtxOv: 'context overrides',
+        staleToolOv: 'tool overrides', staleParamOv: 'param overrides', staleOutlineHints: 'outline hints', staleSecOv: 'section overrides', staleCtxOv: 'context overrides', staleMsgOv: 'message overrides',
       },
     }
 
@@ -566,6 +576,7 @@ window.__ModuleLoader__.load({
       const [filter, setFilter] = React.useState('')
       const [tierFilter, setTierFilter] = React.useState('all')
       const [expandedSec, setExpandedSec] = React.useState(null)
+      const [expandedMsg, setExpandedMsg] = React.useState(null)
       const tiers = mode.tools?.tiers ?? {}
       const tierOf = (name) => {
         const tool = tools.find(x => x.name === name)
@@ -829,32 +840,112 @@ window.__ModuleLoader__.load({
                     },
                   }, part.text || t.emptyText)))
             })))),
-        messageKinds.length > 0 && h(Field, { label: t.messages }, h('div', null,
+        h(Field, { label: t.messages }, h('div', null,
           h('div', { style: { color: tok.dim, marginBottom: 6, fontSize: 12, lineHeight: 1.5 } }, t.messagesHint),
-          h('div', { style: { border: `1px solid ${tok.border}`, borderRadius: 8, maxHeight: 220, overflow: 'auto' } },
-            messageKinds.map((item, idx) => h('label', {
-              key: item.kind,
-              style: {
-                display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', cursor: 'pointer',
-                borderTop: idx ? `1px solid ${tok.border}` : 'none',
-                background: droppedMsg.has(item.kind) ? tok.accentBg : 'transparent',
+          messageKinds.length > 0 && h('div', { style: { border: `1px solid ${tok.border}`, borderRadius: 8, maxHeight: 260, overflow: 'auto' } },
+            messageKinds.map((item, idx) => {
+              const isDropped = droppedMsg.has(item.kind)
+              const msgOvRule = mode.messages?.overrides?.[item.kind]
+              const open = expandedMsg === item.kind
+              const setMsgOv = (rule) => {
+                const overrides = { ...(mode.messages?.overrides ?? {}) }
+                if (rule) overrides[item.kind] = rule
+                else delete overrides[item.kind]
+                patch({ messages: { ...mode.messages, overrides } })
+              }
+              return h('div', {
+                key: item.kind,
+                style: { borderTop: idx ? `1px solid ${tok.border}` : 'none', background: isDropped ? tok.accentBg : 'transparent' },
               },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px' } },
+                h('input', {
+                  type: 'checkbox', checked: isDropped,
+                  onChange: event => {
+                    const next = new Set(droppedMsg)
+                    if (event.target.checked) next.add(item.kind)
+                    else next.delete(item.kind)
+                    patch({ messages: { ...mode.messages, drop: [...next] } })
+                  },
+                }),
+                h('span', { style: { fontFamily: 'ui-monospace, monospace', fontSize: 12, flexShrink: 0 } }, item.kind),
+                item.builtin && h('span', {
+                  style: { fontSize: 10, padding: '1px 5px', borderRadius: 4, flexShrink: 0, border: `1px solid ${tok.border}`, color: tok.dim },
+                }, t.msgBuiltin),
+                msgOvRule?.mode && h('span', {
+                  style: { fontSize: 10, padding: '1px 5px', borderRadius: 4, flexShrink: 0, border: `1px solid ${tok.accent}`, color: tok.accent },
+                }, t.ovEdited),
+                h('span', { style: { fontSize: 12, color: tok.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.desc),
+                h('span', { style: { flex: 1 } }),
+                h('button', {
+                  type: 'button', onClick: () => setExpandedMsg(open ? null : item.kind),
+                  style: { ...pill(open, true), padding: '1px 7px', fontSize: 11 },
+                }, open ? `${t.hideText} ▴` : `${t.ovEdit} ▾`)),
+              open && h('div', { style: { borderTop: `1px solid ${tok.border}`, padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 6, background: tok.bg } },
+                item.builtin && h('div', { style: { fontSize: 11, color: '#e5484d' } }, `⚠ ${t.msgOverrideWarn}`),
+                isDropped && h('div', { style: { fontSize: 11, color: tok.dim } }, t.msgDroppedHint),
+                h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                  [['', t.ovDefault], ['replace', t.ovReplace], ['prepend', t.ovPrepend], ['append', t.ovAppend]].map(([k, label]) => h('button', {
+                    key: k || 'def', type: 'button', disabled: isDropped,
+                    onClick: () => setMsgOv(k ? { mode: k, text: msgOvRule?.text ?? '' } : null),
+                    style: { ...pill((msgOvRule?.mode ?? '') === k, true), opacity: isDropped ? .5 : 1 },
+                  }, label)),
+                  msgOvRule?.mode && h('button', {
+                    type: 'button', disabled: isDropped, onClick: () => setMsgOv(null),
+                    style: { ...pill(false, true), fontSize: 10, opacity: isDropped ? .5 : 1 },
+                  }, t.ovReset)),
+                msgOvRule?.mode && h('textarea', {
+                  rows: 3, disabled: isDropped, value: msgOvRule.text ?? '', placeholder: t.ovPlaceholder,
+                  onChange: e => setMsgOv({ mode: msgOvRule.mode, text: e.target.value }),
+                  style: { ...inputStyle(), resize: 'vertical', fontSize: 12, opacity: isDropped ? .5 : 1 },
+                })))
+            })),
+          h('div', { style: { marginTop: 10, display: 'flex', alignItems: 'center', gap: 8 } },
+            h('span', { style: { fontSize: 12, color: tok.dim } }, t.msgCustom),
+            h('span', { style: { flex: 1 } }),
+            h('button', {
+              type: 'button',
+              onClick: () => {
+                const list = [...(mode.messages?.custom ?? [])]
+                let n = list.length + 1
+                while (list.some(item => item.id === `note-${n}`)) n += 1
+                list.push({ id: `note-${n}`, text: '', enabled: true, timing: 'every' })
+                patch({ messages: { ...mode.messages, custom: list } })
+              },
+              style: { ...pill(false, true), fontSize: 11 },
+            }, t.msgCustomAdd)),
+          (mode.messages?.custom ?? []).map((item, idx) => {
+            const setItem = (next) => {
+              const list = (mode.messages?.custom ?? []).map((row, i) => i === idx ? { ...row, ...next } : row)
+              patch({ messages: { ...mode.messages, custom: list } })
+            }
+            return h('div', {
+              key: item.id,
+              style: { border: `1px solid ${tok.border}`, borderRadius: 8, padding: '6px 10px', marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 },
             },
-            h('input', {
-              type: 'checkbox',
-              checked: droppedMsg.has(item.kind),
-              onChange: event => {
-                const next = new Set(droppedMsg)
-                if (event.target.checked) next.add(item.kind)
-                else next.delete(item.kind)
-                patch({ messages: { drop: [...next] } })
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 } },
+              h('label', { style: { display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: tok.dim } },
+                h('input', { type: 'checkbox', checked: item.enabled !== false, onChange: e => setItem({ enabled: e.target.checked }) }),
+                item.enabled !== false ? t.msgOn : t.msgOff),
+              h('select', {
+                value: item.timing ?? 'every',
+                onChange: e => setItem({ timing: e.target.value }),
+                style: { ...inputStyle(), width: 'auto', padding: '2px 6px', fontSize: 11 },
               },
-            }),
-            h('span', { style: { fontFamily: 'ui-monospace, monospace', fontSize: 12, flexShrink: 0 } }, item.kind),
-            h('span', {
-              style: { fontSize: 11, color: tok.dim, background: tok.bg2, padding: '1px 6px', borderRadius: 4, flexShrink: 0 },
-            }, item.source),
-            h('span', { style: { fontSize: 12, color: tok.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.desc)))))))
+              h('option', { value: 'every' }, t.msgTimingEvery),
+              h('option', { value: 'first' }, t.msgTimingFirst)),
+              h('span', { style: { fontFamily: 'ui-monospace, monospace', color: tok.mute } }, item.id),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                type: 'button',
+                onClick: () => patch({ messages: { ...mode.messages, custom: (mode.messages?.custom ?? []).filter((_, i) => i !== idx) } }),
+                style: { ...pill(false, true), fontSize: 10 },
+              }, t.msgDel)),
+            h('textarea', {
+              rows: 2, value: item.text ?? '', placeholder: t.msgCustomPh,
+              onChange: e => setItem({ text: e.target.value }),
+              style: { ...inputStyle(), resize: 'vertical', fontSize: 12, opacity: item.enabled === false ? .5 : 1 },
+            }))
+          }))))
     }
 
     // 设置页：管理马甲
@@ -945,6 +1036,7 @@ window.__ModuleLoader__.load({
         if (item.staleOutlineHints?.length) parts.push(`${t.staleOutlineHints}: ${item.staleOutlineHints.join(', ')}`)
         if (item.staleSectionOverrides?.length) parts.push(`${t.staleSecOv}: ${item.staleSectionOverrides.join(', ')}`)
         if (item.staleContextOverrides?.length) parts.push(`${t.staleCtxOv}: ${item.staleContextOverrides.join(', ')}`)
+        if (item.staleMessageOverrides?.length) parts.push(`${t.staleMsgOv}: ${item.staleMessageOverrides.join(', ')}`)
         return parts.join('；')
       }
       const prune = async () => {

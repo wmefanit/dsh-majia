@@ -165,6 +165,33 @@ function validateModes(modes, requiredContexts = new Set()) {
         }
       }
     }
+    const msgOv = mode.messages?.overrides
+    if (msgOv !== undefined) {
+      if (!msgOv || typeof msgOv !== 'object' || Array.isArray(msgOv)) throw new Error(`mode ${mode.id}: messages.overrides 必须是对象`)
+      for (const [kind, rule] of Object.entries(msgOv)) {
+        if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error(`messages.overrides.${kind} 必须是对象`)
+        if (!OVERRIDE_MODES.has(rule.mode)) {
+          throw new Error(`messages.overrides.${kind}.mode 非法：${String(rule.mode)}（仅支持 replace/prepend/append）`)
+        }
+        if (typeof rule.text !== 'string') throw new Error(`messages.overrides.${kind}.text 必须是字符串`)
+      }
+    }
+    const custom = mode.messages?.custom
+    if (custom !== undefined) {
+      if (!Array.isArray(custom)) throw new Error(`mode ${mode.id}: messages.custom 必须是数组`)
+      const noteIds = new Set()
+      for (const item of custom) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`mode ${mode.id}: messages.custom 条目必须是对象`)
+        if (typeof item.id !== 'string' || item.id === '') throw new Error(`mode ${mode.id}: messages.custom 条目缺少 id`)
+        if (noteIds.has(item.id)) throw new Error(`mode ${mode.id}: messages.custom id 重复：${item.id}`)
+        noteIds.add(item.id)
+        if (typeof item.text !== 'string') throw new Error(`messages.custom.${item.id}.text 必须是字符串`)
+        if (item.enabled !== undefined && typeof item.enabled !== 'boolean') throw new Error(`messages.custom.${item.id}.enabled 必须是布尔`)
+        if (item.timing !== undefined && item.timing !== 'every' && item.timing !== 'first') {
+          throw new Error(`messages.custom.${item.id}.timing 非法：${String(item.timing)}（仅支持 every/first）`)
+        }
+      }
+    }
     const toolOv = mode.tools?.overrides
     if (toolOv !== undefined) {
       if (!toolOv || typeof toolOv !== 'object' || Array.isArray(toolOv)) throw new Error(`mode ${mode.id}: tools.overrides 必须是对象`)
@@ -323,6 +350,23 @@ function tierOf(agent, toolName) {
   return tierOfMode(modeOf(agent), toolName)
 }
 
+/** 记录每个会话最近一次过滤时是否因外层缺少 capability 而跳过大纲折叠。 */
+const outlineSkippedMap = new WeakMap()
+
+function hasCapabilityInDefs(defs) {
+  return Array.isArray(defs) && defs.some(def => def?.name === 'capability')
+}
+
+/**
+ * 当外层隔离策略（如 agent-team preset 的 tools.restrict）未放行 capability 时，
+ * outline 档位不能被折叠，否则模型既看不到原工具也没有 capability 入口。
+ * 此时 outline 自动回退为 resident 透传，hidden 仍保持隐藏。
+ */
+function effectiveTier(agent, toolName, hasCapability) {
+  const tier = tierOf(agent, toolName)
+  return !hasCapability && tier === 'outline' ? 'resident' : tier
+}
+
 /**
  * 工具段名 → 相关工具名。
  * DSH 的 `tool:*` 段名和工具名不是一一对应（tool:jobs → job_*、tool:pty → terminal_*），
@@ -354,9 +398,13 @@ function relatedTools(sectionName, toolNames) {
  * 2) 相关工具都在但一个都不常驻：工具已经从 tools 数组里拿掉了，说明同样没用。
  * `tool:subagent:depth` 这类控制段只看第 1 条，不参与第 2 条。
  */
-function autoDropForMode(mode, toolNames, sectionNames) {
+function autoDropForMode(mode, toolNames, sectionNames, opts) {
   if (!mode || mode.sections?.autoTools === false) return []
-  const resident = new Set(toolNames.filter(name => tierOfMode(mode, name) === 'resident'))
+  const capabilityAvailable = opts?.capabilityAvailable !== false
+  const resident = new Set(toolNames.filter(name => {
+    const tier = tierOfMode(mode, name)
+    return tier === 'resident' || (!capabilityAvailable && tier === 'outline')
+  }))
   const registryKnown = toolNames.length > 0
   const out = []
   for (const name of sectionNames) {
@@ -379,7 +427,11 @@ function auditMode(mode, inv) {
   const tools = new Set((inv.tools ?? []).map(tool => tool.name))
   const sections = new Set((inv.sections ?? []).map(part => part.name))
   const skills = new Set((inv.skills ?? []).map(skill => skill.name))
-  const kinds = new Set((inv.messageKinds ?? []).map(item => item.kind))
+  // 内置种类永远有效；inv.messageKinds 兼容对象/字符串两种写法（审计输入可能给手工清单）。
+  const kinds = new Set([
+    ...CORE_MESSAGE_KINDS.map(item => item.kind),
+    ...(inv.messageKinds ?? []).map(item => (typeof item === 'string' ? item : item?.kind)),
+  ])
   const models = new Set((inv.models ?? []).map(item => `${item.provider}/${item.model}`))
   const t = mode.tools ?? {}
   const names = [
@@ -393,6 +445,7 @@ function auditMode(mode, inv) {
   const staleContexts = complete ? uniq((mode.contexts?.drop ?? []).filter(name => !sections.has(name))) : []
   const staleSkills = complete ? uniq((mode.skills?.allow ?? []).filter(name => !skills.has(name))) : []
   const staleMessages = uniq((mode.messages?.drop ?? []).filter(name => !kinds.has(name)))
+  const staleMessageOverrides = complete ? uniq(Object.keys(mode.messages?.overrides ?? {}).filter(name => !kinds.has(name))) : []
   const modelKey = mode.model?.provider && mode.model?.model ? `${mode.model.provider}/${mode.model.model}` : ''
   const staleModel = modelKey && models.size > 0 && !models.has(modelKey) ? modelKey : ''
   const toolMap = new Map((inv.tools ?? []).map(item => [item.name, item]))
@@ -414,12 +467,12 @@ function auditMode(mode, inv) {
   const staleSectionOverrides = complete ? uniq(Object.keys(mode.sections?.overrides ?? {}).filter(name => !sections.has(name))) : []
   const staleContextOverrides = complete ? uniq(Object.keys(mode.contexts?.overrides ?? {}).filter(name => !sections.has(name))) : []
   const total = staleTools.length + staleSections.length + staleContexts.length
-    + staleSkills.length + staleMessages.length + (staleModel ? 1 : 0)
+    + staleSkills.length + staleMessages.length + staleMessageOverrides.length + (staleModel ? 1 : 0)
     + staleToolOverrides.length + staleParamOverrides.length + staleOutlineHints.length
     + staleSectionOverrides.length + staleContextOverrides.length
   return {
     tools: staleTools, sections: staleSections, contexts: staleContexts,
-    skills: staleSkills, messages: staleMessages, model: staleModel,
+    skills: staleSkills, messages: staleMessages, staleMessageOverrides, model: staleModel,
     staleToolOverrides, staleParamOverrides, staleOutlineHints,
     staleSectionOverrides, staleContextOverrides, total,
   }
@@ -455,6 +508,7 @@ function pruneMode(mode, audit) {
   if (mode.contexts?.overrides) for (const name of audit.staleContextOverrides ?? []) delete mode.contexts.overrides[name]
   if (Array.isArray(mode.skills?.allow)) mode.skills.allow = mode.skills.allow.filter(name => !audit.skills.includes(name))
   if (Array.isArray(mode.messages?.drop)) mode.messages.drop = mode.messages.drop.filter(name => !audit.messages.includes(name))
+  if (mode.messages?.overrides) for (const name of audit.staleMessageOverrides ?? []) delete mode.messages.overrides[name]
   if (audit.model) mode.model = { provider: '', model: '' }
 }
 
@@ -482,6 +536,50 @@ function trimCatalog(message, mode) {
     }
   })
   return { ...message, content }
+}
+
+const CUSTOM_MSG_KIND = 'majia-custom'
+
+/** 动态消息覆写：全部 text 块合并后按规则改写一次，结果放首个 text 块，非 text 块原样保序。 */
+function applyMessageOverride(message, rule) {
+  if (!rule || !Array.isArray(message?.content)) return message
+  if (!OVERRIDE_MODES.has(rule.mode) || typeof rule.text !== 'string') return message
+  const texts = message.content.filter(part => part?.type === 'text' && typeof part.text === 'string')
+  if (texts.length === 0) return message
+  const original = texts.map(part => part.text).join('\n')
+  const next = applyTextOverride(original, rule)
+  if (next === original) return message
+  // 合并后只保留首个 text 块承载结果，多余 text 块移除；非 text 块原样保序。
+  let placed = false
+  const content = []
+  for (const part of message.content) {
+    if (part?.type !== 'text' || typeof part.text !== 'string') { content.push(part); continue }
+    if (placed) continue
+    placed = true
+    content.push({ ...part, text: next })
+  }
+  return { ...message, content }
+}
+
+/** 自定义纸条：按开关/时机筛选后追加；source.note 记条目 id，已存在就跳过，防全局+agent 双挂重复。 */
+function customMessages(mode, messages, step) {
+  const list = Array.isArray(mode.messages?.custom) ? mode.messages.custom : []
+  const seen = new Set(messages
+    .filter(m => m?.source?.kind === CUSTOM_MSG_KIND && typeof m.source.note === 'string')
+    .map(m => m.source.note))
+  const out = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    if (typeof item.id !== 'string' || item.id === '' || seen.has(item.id)) continue
+    if (item.enabled === false) continue
+    if (typeof item.text !== 'string' || item.text === '') continue
+    const timing = item.timing ?? 'every'
+    if (timing !== 'every' && timing !== 'first') continue
+    if (timing === 'first' && typeof step === 'number' && step > 1) continue
+    seen.add(item.id)
+    out.push({ role: 'user', source: { kind: CUSTOM_MSG_KIND, note: item.id }, content: [{ type: 'text', text: item.text }] })
+  }
+  return out
 }
 
 async function loadState() {
@@ -718,7 +816,7 @@ async function inventory(ctx) {
   return {
     tools: cache.tools,
     sections: cache.sections,
-    messageKinds: MESSAGE_KINDS.map(item => ({ ...item, desc: item.desc ?? t(`ui.kind.${item.kind}`) })),
+    messageKinds: MESSAGE_KINDS.map(item => ({ ...item, builtin: CORE_MESSAGE_KINDS.some(c => c.kind === item.kind), desc: item.desc ?? t(`ui.kind.${item.kind}`) })),
     models: cache.models,
     skills: cache.skills,
     scoped: liveAgents(ctx).length > 0,
@@ -773,10 +871,13 @@ async function syncPrompt(ctx, agent) {
   }
   // 收起的 system 段落：手动勾的 + 相关工具全部不常驻的 tool:* 段。
   const drop = new Set(mode.sections?.drop ?? [])
+  let capAvailable = true
   try {
-    const toolNames = visibleDefinitions(ctx, agent).map(def => def.name)
+    const defs = visibleDefinitions(ctx, agent)
+    capAvailable = defs.length === 0 || hasCapabilityInDefs(defs)
+    const toolNames = defs.map(def => def.name)
     const sectionNames = (cache.sections ?? await listSections(ctx)).map(part => part.name)
-    for (const name of autoDropForMode(mode, toolNames, sectionNames)) drop.add(name)
+    for (const name of autoDropForMode(mode, toolNames, sectionNames, { capabilityAvailable: capAvailable })) drop.add(name)
   } catch { /* 拿不到清单就只按手动勾的来 */ }
   for (const name of drop) {
     if (name === 'skills:catalog' || name === 'mode:panel-outline') continue
@@ -790,8 +891,10 @@ async function syncPrompt(ctx, agent) {
       ctx.logger?.warn?.(t('ui.error.contextScope', { name, error: error?.message ?? error }))
     }
   }
-  // 大纲：只列大纲档的工具。
-  add('mode:panel-outline', outlineText(ctx, agent), ctx.systemPrompt.getSectionOrder('TOOL_BASH') - 1)
+  // 大纲：仅当当前会话可见 capability 入口时注入，避免模型收到按需说明却无入口可调。
+  if (capAvailable) {
+    add('mode:panel-outline', outlineText(ctx, agent), ctx.systemPrompt.getSectionOrder('TOOL_BASH') - 1)
+  }
 
   shadows.set(agent.id, disposers)
 }
@@ -992,7 +1095,11 @@ function installResolveFilter(ctx) {
       const agent = input?.agent
       let full = new Map()
       try { full = new Map(set.view(agent)) } catch { /* 取不到就当空 */ }
-      if (agent) baseline.set(agent, new Set(full.keys()))
+      const hasCap = full.has('capability')
+      if (agent) {
+        baseline.set(agent, new Set(full.keys()))
+        outlineSkippedMap.set(agent, hasCap ? '' : 'capability-unavailable')
+      }
       stats.resolves++
       const mode = modeOf(agent)
       if (!mode || hasOwnToolAllowlist(ctx, agent)) {
@@ -1008,8 +1115,9 @@ function installResolveFilter(ctx) {
         dispose: () => set.dispose(),
         view: (scope) => {
           const map = new Map(real(scope))
+          const scopeHasCap = map.has('capability')
           for (const name of [...map.keys()]) {
-            if (tierOf(agent, name) !== 'resident') map.delete(name)
+            if (effectiveTier(agent, name, scopeHasCap) !== 'resident') map.delete(name)
           }
           return map
         },
@@ -1041,7 +1149,7 @@ function installResolveFilter(ctx) {
       stats.lastAgent = agent?.id ?? ''
       stats.lastMode = mode.id
       stats.lastBefore = full.size
-      stats.lastAfter = [...full.keys()].filter(name => tierOf(agent, name) === 'resident').length
+      stats.lastAfter = [...full.keys()].filter(name => effectiveTier(agent, name, hasCap) === 'resident').length
       return Object.freeze(out)
     } finally {
       if (tracked) inFlight.delete(input)
@@ -1056,7 +1164,9 @@ function installResolveFilter(ctx) {
       const list = inner.call(this, scope) ?? []
       const agent = scope?.id ? scope : undefined
       if (!agent) return list
+      const hasCap = hasCapabilityInDefs(list)
       baseline.set(agent, new Set(list.map(def => def.name)))
+      outlineSkippedMap.set(agent, hasCap ? '' : 'capability-unavailable')
       stats.resolves++
       const mode = modeOf(agent)
       if (!mode || hasOwnToolAllowlist(ctx, agent)) {
@@ -1067,7 +1177,7 @@ function installResolveFilter(ctx) {
         stats.lastAfter = list.length
         return list
       }
-      const out = list.filter(def => tierOf(agent, def.name) === 'resident')
+      const out = list.filter(def => effectiveTier(agent, def.name, hasCap) === 'resident')
       stats.filtered++
       stats.lastAt = Date.now()
       stats.lastAgent = agent.id
@@ -1222,7 +1332,19 @@ async function readSkillFile(ctx, target, exec) {
 
 export async function apply(ctx, config = {}) {
   runtimeCtx = ctx
-  ctx.effect(() => () => { if (runtimeCtx === ctx) runtimeCtx = null })
+  let disposed = false
+  const agentHooks = new Map()
+  const dropAgentHooks = (agent) => {
+    const list = agentHooks.get(agent)
+    if (!list) return
+    agentHooks.delete(agent)
+    for (const off of list) { try { off() } catch { /* ignore */ } }
+  }
+  ctx.effect(() => () => {
+    disposed = true
+    for (const agent of [...agentHooks.keys()]) dropAgentHooks(agent)
+    if (runtimeCtx === ctx) runtimeCtx = null
+  })
   locale = resolveLocale(config)
   t = makeT(locale)
   const extraKinds = Array.isArray(config.messageKinds) ? config.messageKinds.filter(k => k?.kind) : []
@@ -1244,6 +1366,7 @@ export async function apply(ctx, config = {}) {
   // System 提示段与 User 上下文覆写：走 system-prompt/assemble waterfall，用 WeakSet 防双挂重复执行。
   const handledAssemblies = new WeakSet()
   const presentationFilter = async (assembly, context, next) => {
+    if (disposed) return next()
     const out = await next()
     if (!out || handledAssemblies.has(out)) return out
     const scope = context?.scope
@@ -1252,35 +1375,55 @@ export async function apply(ctx, config = {}) {
     const mode = agent ? modeOf(agent) : undefined
     if (!mode) return out
     handledAssemblies.add(out)
-    const toolNames = visibleDefinitions(ctx, agent).map(def => def.name)
-    const sectionNames = (out.sections ?? []).map(s => s.name)
-    return applyPresentationOverrides(out, mode, toolNames, sectionNames)
+    const defs = visibleDefinitions(ctx, agent)
+    const toolNames = defs.map(def => def.name)
+    const knownBase = baseline.get(agent)
+    const capOk = knownBase ? knownBase.has('capability') : (defs.length === 0 || hasCapabilityInDefs(defs))
+    const filteredOut = !capOk && Array.isArray(out.sections)
+      ? { ...out, sections: out.sections.filter(s => s?.name !== 'mode:panel-outline') }
+      : out
+    const sectionNames = (filteredOut.sections ?? []).map(s => s.name)
+    return applyPresentationOverrides(filteredOut, mode, toolNames, sectionNames)
   }
 
-  // 用户消息注入拦截：技能目录裁剪 + 按 source.kind 屏蔽动态用户消息。
+  // 用户消息注入拦截：按 source.kind 丢弃/覆写 + 技能目录裁剪 + 追加自定义纸条。
   // prepend: 必须排到最外层。其他插件（如 dsh-tool-skill / dsh-agent 的 model-selection）
   // 是在 next() 返回之后才把自己的消息追加进去的；如果马甲在内层或跨了作用域，剪了等于没剪。
   const messageFilter = async (payload, next) => {
+    if (disposed) return next()
     ensureResolveFilter(ctx)
     const decision = await next()
     const mode = payload?.agent ? modeOf(payload.agent) : undefined
     if (!mode) return decision
     const trimSkills = (mode.skills?.catalog ?? 'all') !== 'all'
     const dropKinds = new Set(mode.messages?.drop ?? [])
-    if (!trimSkills && dropKinds.size === 0) return decision
+    const msgOv = mode.messages?.overrides ?? {}
+    const hasOv = Object.keys(msgOv).length > 0
+    const hasCustom = Array.isArray(mode.messages?.custom) && mode.messages.custom.length > 0
+    if (!trimSkills && dropKinds.size === 0 && !hasOv && !hasCustom) return decision
     if (decision?.kind === 'reject' || !Array.isArray(decision?.messages)) return decision
     let messages = decision.messages
     if (dropKinds.size > 0) messages = messages.filter(m => !dropKinds.has(m?.source?.kind))
+    if (hasOv) messages = messages.map(m => msgOv[m?.source?.kind] ? applyMessageOverride(m, msgOv[m.source.kind]) : m)
     if (trimSkills) messages = messages.map(m => trimCatalog(m, mode)).filter(Boolean)
+    if (hasCustom) {
+      const extra = customMessages(mode, messages, payload?.step)
+      if (extra.length > 0) messages = [...messages, ...extra]
+    }
     return { ...decision, messages }
   }
 
   // 提示段与人格：在会话自己的作用域里用同名段落遮蔽全局的，卸载/切走自动恢复。
   // 同时给每个新建 agent 的作用域挂上同款消息过滤，压过 agentCtx 自己注册的 pre-step 钩子。
   ctx.on('agent/created', async ({ agent }) => {
-    agent?.ctx?.on?.('agent/pre-step', messageFilter, { prepend: true })
-    agent?.ctx?.on?.('system-prompt/assemble', presentationFilter)
+    if (disposed) return
+    const offs = [
+      agent?.ctx?.on?.('agent/pre-step', messageFilter, { prepend: true }),
+      agent?.ctx?.on?.('system-prompt/assemble', presentationFilter),
+    ].filter(fn => typeof fn === 'function')
+    if (agent && offs.length > 0) agentHooks.set(agent, offs)
     await ready
+    if (disposed) return
     ensureResolveFilter(ctx)
     if (skillFreePath) patchSkillTools(ctx, agent)
     cache.tools = null
@@ -1288,12 +1431,14 @@ export async function apply(ctx, config = {}) {
     applyModeModel(agent, modeOf(agent))
     await syncPrompt(ctx, agent)
   })
+  ctx.on('agent/disposed', ({ agent }) => dropAgentHooks(agent))
 
   ctx.on('agent/pre-step', messageFilter, { prepend: true })
   ctx.on('system-prompt/assemble', presentationFilter)
 
   // 工具树变了就丢掉工具/段落缓存；后台预热一次，界面首开不等。
   ctx.on('tools/change', () => {
+    if (disposed) return
     ensureResolveFilter(ctx)
     if (skillFreePath) patchSkillTools(ctx)
     cache.tools = null
@@ -1588,7 +1733,20 @@ export async function apply(ctx, config = {}) {
             }))
             toolSchemas = Array.isArray(assembly.tools) ? assembly.tools : []
           } catch { /* 组装失败就只给工具 */ }
-          send(200, { ok: true, mode: effectiveModeId(session), tools, toolSchemas, sections, contexts })
+          const knownBase = baseline.get(agent)
+          const capabilityAvailable = knownBase ? knownBase.has('capability') : tools.includes('capability')
+          const outlineSkippedReason = outlineSkippedMap.get(agent) || (capabilityAvailable ? '' : 'capability-unavailable')
+          send(200, {
+            ok: true,
+            mode: effectiveModeId(session),
+            tools,
+            toolSchemas,
+            sections,
+            contexts,
+            capabilityAvailable,
+            outlineSkipped: Boolean(outlineSkippedReason),
+            ...(outlineSkippedReason ? { outlineSkippedReason } : {}),
+          })
           return
         }
         // 诊断：按模型的方式调一个工具，验证「按需加载」链路（注册表路径）。tool 默认 capability。
@@ -1754,5 +1912,5 @@ async function readBody(req) {
 export const __test = {
   autoDropForMode, auditMode, pruneMode, relatedTools, tierOfMode,
   applyTextOverride, flattenParamPaths, resolveParamNode, applyToolOverrides,
-  applyPresentationOverrides, validateModes,
+  applyPresentationOverrides, validateModes, applyMessageOverride, customMessages,
 }

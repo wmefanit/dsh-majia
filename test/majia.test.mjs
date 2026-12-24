@@ -200,6 +200,54 @@ test('agent-scoped pre-step filter drops model-selection and skill-catalog appen
   }
 })
 
+test('plugin dispose detaches agent-scoped hooks so inactive ctx.tools is never touched on reload', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'majia-dispose-'))
+  try {
+    const stateFile = makeStateFile(dir)
+    const globalDisp = makeDispatcher()
+    const agentCtx = makeDispatcher()
+    const agent = { id: 's-reload', session: { header: { id: 's-reload', origin: 'user' } }, ctx: agentCtx }
+    const tools = makeFakeTools()
+    let active = true
+    const cleanups = []
+    const ctx = {
+      get tools() {
+        if (!active) throw new Error('cannot get required service "tools" in inactive context')
+        return tools
+      },
+      systemPrompt: { getSectionOrder: () => 0, section: () => () => {}, context: () => () => {} },
+      webServer: { register: () => () => {} },
+      get: (k) => k === 'agents' ? { list: () => [agent] } : undefined,
+      on: (name, fn, opts) => globalDisp.on(name, fn, opts),
+      effect: (fn) => {
+        const stop = fn()
+        if (typeof stop === 'function') cleanups.push(stop)
+        return stop ?? (() => {})
+      },
+    }
+
+    await apply(ctx, { stateFile, skillFreePath: false })
+    await globalDisp.emit('agent/created', { agent })
+
+    // Simulate Cordis hot-reload: deactivate fiber and run effect cleanups.
+    active = false
+    for (const stop of cleanups.reverse()) stop()
+
+    const decision = await agentCtx.waterfall('agent/pre-step', { agent }, async () => ({
+      kind: 'enter',
+      messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }],
+    }))
+    assert.deepEqual(decision.messages.map(m => m.source.kind), ['user'])
+
+    const assembly = await agentCtx.waterfall('system-prompt/assemble', {}, { scope: agent }, async () => ({
+      sections: [{ name: 'keep', text: 'ok' }],
+    }))
+    assert.deepEqual(assembly.sections, [{ name: 'keep', text: 'ok' }])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('capability carries non-text blocks (image/file) through to the model and render', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'majia-cap-'))
   try {
@@ -779,4 +827,293 @@ test('auditMode and pruneMode cover all 5 stale override fields and respect inv.
   assert.equal(mode.tools.outlineHints.ghostHint, undefined)
   assert.equal(mode.sections.overrides['sec:dead'], undefined)
   assert.equal(mode.contexts.overrides['ctx:dead'], undefined)
+})
+
+test('missing capability skips outline folding and outline section while preserving hidden tier and reporting diagnostics', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'majia-nocap-'))
+  const stateFile = join(dir, 'majia.json')
+  writeFileSync(stateFile, JSON.stringify({
+    default: 'team-outline',
+    active: {},
+    modes: [
+      {
+        id: 'team-outline',
+        tools: {
+          default: 'outline',
+          tiers: { bash: 'resident', capability: 'resident', secret_hidden: 'hidden' },
+        },
+        sections: { drop: [], autoTools: true },
+        contexts: { drop: [] },
+        messages: { drop: [] },
+        skills: { catalog: 'all', allow: [] },
+      },
+    ],
+  }))
+
+  try {
+    const dispatcher = makeDispatcher()
+    const allDefs = [
+      { name: 'bash', description: 'bash', parameters: {} },
+      { name: 'team_overview', description: 'overview', parameters: {} },
+      { name: 'team_inbox', description: 'inbox', parameters: {} },
+      { name: 'secret_hidden', description: 'hidden', parameters: {} },
+      { name: 'capability', description: 'cap', parameters: {} },
+    ]
+    const toolAllow = new Map([
+      // Top-level isolated session (e.g. team-manager) without capability
+      ['manager-session', new Set(['bash', 'team_overview', 'secret_hidden'])],
+      // Top-level isolated session (e.g. team-member with extraToolGrants: ['capability'])
+      ['member-session', new Set(['bash', 'team_inbox', 'secret_hidden', 'capability'])],
+    ])
+    const tools = {
+      definitions() { return allDefs },
+      register() { return () => {} },
+      getAll(scope) {
+        const allow = scope?.id ? toolAllow.get(scope.id) : null
+        return allow ? allDefs.filter(d => allow.has(d.name)) : allDefs
+      },
+      async resolve({ agent }) {
+        const allow = toolAllow.get(agent.id)
+        const admitted = allow ? allDefs.filter(d => allow.has(d.name)) : allDefs
+        const map = new Map(admitted.map(d => [d.name, d]))
+        return { dispose() {}, view: () => new Map(map) }
+      },
+    }
+    const addedSections = new Map()
+    const makeAgent = (id) => {
+      const agentDispatcher = makeDispatcher()
+      const secs = new Map()
+      addedSections.set(id, secs)
+      return {
+        id,
+        session: { header: { id, origin: 'user' } },
+        ctx: {
+          on: agentDispatcher.on,
+          systemPrompt: {
+            section({ name, text }) {
+              secs.set(name, text)
+              return () => secs.delete(name)
+            },
+            context() { return () => {} },
+          },
+        },
+      }
+    }
+    const manager = makeAgent('manager-session')
+    const member = makeAgent('member-session')
+    const agents = [manager, member]
+
+    let webHandler = null
+    const ctx = {
+      on: (name, fn, opts) => dispatcher.on(name, fn, opts),
+      effect: (fn) => fn?.() || (() => {}),
+      get(name) { return name === 'agents' ? { list: () => agents } : undefined },
+      tools,
+      systemPrompt: {
+        getSectionOrder: () => 50,
+        section: () => () => {},
+        context: () => () => {},
+        async assemble(context) {
+          const agent = context?.scope
+          const secs = [...(addedSections.get(agent?.id)?.entries() ?? [])].map(([name, text]) => ({ name, text }))
+          // Simulate a stale mode:panel-outline section that might exist before restrict took effect
+          if (agent?.id === 'manager-session' && !secs.some(s => s.name === 'mode:panel-outline')) {
+            secs.push({ name: 'mode:panel-outline', text: 'stale outline' })
+          }
+          const base = { sections: secs, contexts: [], tools: [] }
+          return dispatcher.waterfall('system-prompt/assemble', base, context, async () => base)
+        },
+      },
+      webServer: {
+        register(route) { webHandler = route.handler; return () => {} },
+      },
+      logger: { info() {}, warn() {}, error() {} },
+    }
+
+    await apply(ctx, { stateFile, skillFreePath: false })
+    await dispatcher.emit('agent/created', { agent: manager })
+    await dispatcher.emit('agent/created', { agent: member })
+
+    // 1. Manager (no capability): outline tool team_overview stays visible, hidden tool stays hidden
+    const mgrSet = await tools.resolve({ agent: manager })
+    assert.deepEqual([...mgrSet.view(manager).keys()].sort(), ['bash', 'team_overview'])
+    assert.equal(addedSections.get('manager-session').has('mode:panel-outline'), false)
+
+    // 2. Member (with capability): outline tool team_inbox is folded, capability + bash remain resident
+    const memSet = await tools.resolve({ agent: member })
+    assert.deepEqual([...memSet.view(member).keys()].sort(), ['bash', 'capability'])
+    assert.equal(addedSections.get('member-session').has('mode:panel-outline'), true)
+
+    // 3. /majia/api/effective reports diagnostics and strips stale outline section when capability is missing
+    const callEffective = async (sessionId) => {
+      let status = 0
+      let body = ''
+      await webHandler(
+        { method: 'GET', url: `/majia/api/effective?session=${sessionId}`, headers: { host: '127.0.0.1' } },
+        { writeHead(s) { status = s }, end(b) { body = b } },
+      )
+      return { status, data: JSON.parse(body) }
+    }
+    const mgrEff = await callEffective('manager-session')
+    assert.equal(mgrEff.status, 200)
+    assert.deepEqual(mgrEff.data.tools, ['bash', 'team_overview'])
+    assert.equal(mgrEff.data.capabilityAvailable, false)
+    assert.equal(mgrEff.data.outlineSkipped, true)
+    assert.equal(mgrEff.data.outlineSkippedReason, 'capability-unavailable')
+    assert.equal(mgrEff.data.sections.some(s => s.name === 'mode:panel-outline'), false)
+
+    const memEff = await callEffective('member-session')
+    assert.equal(memEff.status, 200)
+    assert.deepEqual(memEff.data.tools, ['bash', 'capability'])
+    assert.equal(memEff.data.capabilityAvailable, true)
+    assert.equal(memEff.data.outlineSkipped, false)
+    assert.equal(memEff.data.outlineSkippedReason, undefined)
+    assert.equal(memEff.data.sections.some(s => s.name === 'mode:panel-outline'), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('validateModes accepts legacy messages and rejects invalid overrides/custom', () => {
+  const { validateModes } = __test
+  assert.doesNotThrow(() => validateModes([{ id: 'm1' }]))
+  assert.doesNotThrow(() => validateModes([{ id: 'm1', messages: { drop: ['goal'] } }]))
+  assert.doesNotThrow(() => validateModes([{ id: 'm1', messages: {
+    overrides: { goal: { mode: 'append', text: 'x' } },
+    custom: [{ id: 'n1', text: 'hello' }, { id: 'n2', text: 'x', enabled: false, timing: 'first' }],
+  } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { overrides: [] } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { overrides: { goal: { mode: 'bogus', text: 'x' } } } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { overrides: { goal: { mode: 'append', text: 1 } } } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { overrides: { goal: { text: 'x' } } } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { custom: {} } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { custom: [null] } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { custom: [{ text: 'x' }] } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { custom: [{ id: '', text: 'x' }] } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { custom: [{ id: 'a', text: 'x' }, { id: 'a', text: 'y' }] } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { custom: [{ id: 'a', text: 5 }] } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { custom: [{ id: 'a', text: 'x', enabled: 'yes' }] } }]))
+  assert.throws(() => validateModes([{ id: 'm1', messages: { custom: [{ id: 'a', text: 'x', timing: 'sometimes' }] } }]))
+})
+
+test('applyMessageOverride merges text blocks, keeps non-text order, honors empty-text rules', () => {
+  const { applyMessageOverride } = __test
+  const msg = { role: 'user', source: { kind: 'time-context' }, content: [
+    { type: 'text', text: 'A' }, { type: 'image', data: 'x' }, { type: 'text', text: 'B' },
+  ] }
+  const rep = applyMessageOverride(msg, { mode: 'replace', text: 'NEW' })
+  assert.deepEqual(rep.content, [{ type: 'text', text: 'NEW' }, { type: 'image', data: 'x' }])
+  assert.equal(applyMessageOverride(msg, { mode: 'prepend', text: 'P' }).content[0].text, 'P\nA\nB')
+  assert.equal(applyMessageOverride(msg, { mode: 'append', text: 'Q' }).content[0].text, 'A\nB\nQ')
+  assert.equal(applyMessageOverride(msg, { mode: 'append', text: '' }), msg)
+  assert.equal(applyMessageOverride(msg, { mode: 'prepend', text: '' }), msg)
+  assert.equal(applyMessageOverride(msg, { mode: 'replace', text: '' }).content[0].text, '')
+  const noText = { role: 'user', source: { kind: 'k' }, content: [{ type: 'image', data: 'x' }] }
+  assert.equal(applyMessageOverride(noText, { mode: 'replace', text: 'N' }), noText)
+})
+
+test('customMessages filters enabled/timing/duplicate ids and gates first-step notes', () => {
+  const { customMessages } = __test
+  const mode = { messages: { custom: [
+    { id: 'a', text: 'A' },
+    { id: 'b', text: 'B', timing: 'first' },
+    { id: 'c', text: 'C', enabled: false },
+    { id: 'd', text: '' },
+    { id: 'a', text: 'DUP' },
+    { id: 'e', text: 'E', timing: 'bogus' },
+  ] } }
+  const first = customMessages(mode, [], undefined)
+  assert.deepEqual(first.map(m => m.source.note), ['a', 'b'])
+  assert.deepEqual(first[0], { role: 'user', source: { kind: 'majia-custom', note: 'a' }, content: [{ type: 'text', text: 'A' }] })
+  assert.deepEqual(customMessages(mode, [], 2).map(m => m.source.note), ['a'])
+  const dedup = customMessages(mode, [{ role: 'user', source: { kind: 'majia-custom', note: 'a' }, content: [] }], 1)
+  assert.deepEqual(dedup.map(m => m.source.note), ['b'])
+})
+
+test('pre-step applies message overrides and custom notes with drop priority, timing and dedup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'majia-dyn-'))
+  try {
+    const stateFile = join(dir, 'majia.json')
+    writeFileSync(stateFile, JSON.stringify({
+      active: { s1: 'm1', s2: 'm2' },
+      modes: [
+        { id: 'm1', tools: { default: 'resident' }, messages: {
+          drop: ['model-selection'],
+          overrides: { 'time-context': { mode: 'append', text: 'EXTRA' }, 'model-selection': { mode: 'replace', text: 'NEVER' } },
+          custom: [
+            { id: 'n1', text: 'NOTE-EVERY' },
+            { id: 'n2', text: 'NOTE-FIRST', timing: 'first' },
+            { id: 'n3', text: 'OFF', enabled: false },
+          ],
+        } },
+        { id: 'm2', tools: { default: 'resident' }, messages: { custom: [{ id: 'x1', text: 'OTHER' }] } },
+      ],
+    }))
+    const globalDisp = makeDispatcher()
+    const agentCtx = makeDispatcher()
+    const agentCtx2 = makeDispatcher()
+    const agent = { id: 's1', session: { header: { id: 's1', origin: 'user' } }, ctx: agentCtx }
+    const agent2 = { id: 's2', session: { header: { id: 's2', origin: 'user' } }, ctx: agentCtx2 }
+    const ctx = {
+      tools: makeFakeTools(),
+      systemPrompt: { getSectionOrder: () => 0, section: () => () => {}, context: () => () => {} },
+      webServer: { register: () => () => {} },
+      get: (k) => k === 'agents' ? { list: () => [agent, agent2] } : undefined,
+      on: (name, fn, opts) => globalDisp.on(name, fn, opts),
+      effect: () => () => {},
+    }
+    await apply(ctx, { stateFile, skillFreePath: false })
+    await globalDisp.emit('agent/created', { agent })
+    await globalDisp.emit('agent/created', { agent: agent2 })
+
+    const base = () => ({
+      kind: 'enter',
+      messages: [
+        { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] },
+        { role: 'user', source: { kind: 'model-selection' }, content: [{ type: 'text', text: '[model changed]' }] },
+        { role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: 'T1' }, { type: 'text', text: 'T2' }] },
+      ],
+    })
+    const d1 = await agentCtx.waterfall('agent/pre-step', { agent, step: 1 }, async () => base())
+    const kinds = d1.messages.map(m => m.source.kind)
+    assert.deepEqual(kinds, ['user', 'time-context', 'majia-custom', 'majia-custom'])
+    assert.equal(d1.messages[1].content[0].text, 'T1\nT2\nEXTRA')
+    assert.equal(d1.messages[1].content.length, 1)
+    assert.deepEqual(d1.messages.slice(2).map(m => m.source.note), ['n1', 'n2'])
+
+    // 再走一遍同一 decision（模拟全局+agent 双挂）：纸条不重复。
+    const d2 = await agentCtx.waterfall('agent/pre-step', { agent, step: 1 }, async () => d1)
+    assert.deepEqual(d2.messages.map(m => m.source.kind), kinds)
+
+    // step>=2 的新 decision：first 纸条不再注入，every 照常。
+    const d3 = await agentCtx.waterfall('agent/pre-step', { agent, step: 2 }, async () => base())
+    assert.deepEqual(d3.messages.filter(m => m.source.kind === 'majia-custom').map(m => m.source.note), ['n1'])
+
+    // 另一个马甲互不影响：不丢弃、不覆写、只注入自己的纸条。
+    const o1 = await agentCtx2.waterfall('agent/pre-step', { agent: agent2, step: 3 }, async () => base())
+    assert.deepEqual(o1.messages.filter(m => m.source.kind === 'majia-custom').map(m => m.source.note), ['x1'])
+    assert.equal(o1.messages[1].source.kind, 'model-selection')
+    assert.equal(o1.messages[2].content[0].text, 'T1')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('auditMode/pruneMode flag stale message overrides but never prune custom notes', () => {
+  const { auditMode, pruneMode } = __test
+  const mode = { id: 'm1', messages: {
+    drop: ['ghost-kind'],
+    overrides: { goal: { mode: 'append', text: 'ok' }, 'ghost-kind': { mode: 'append', text: 'x' } },
+    custom: [{ id: 'n1', text: 'keep' }],
+  } }
+  const inv = { scoped: true, tools: [], sections: [], skills: [], models: [], messageKinds: [{ kind: 'goal' }] }
+  const audit = auditMode(mode, inv)
+  assert.deepEqual(audit.messages, ['ghost-kind'])
+  assert.deepEqual(audit.staleMessageOverrides, ['ghost-kind'])
+  pruneMode(mode, audit)
+  assert.equal(mode.messages.overrides['ghost-kind'], undefined)
+  assert.ok(mode.messages.overrides.goal)
+  assert.deepEqual(mode.messages.custom, [{ id: 'n1', text: 'keep' }])
+  assert.deepEqual(mode.messages.drop, [])
+  assert.equal(auditMode(mode, inv).total, 0)
 })
