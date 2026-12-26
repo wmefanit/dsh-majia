@@ -7,7 +7,10 @@ window.__ModuleLoader__.load({
     const API = '/majia/api'
     const CHANGE_EVENT = 'majia:changed'
     const OPEN_EVENT = 'majia:open'
+    const TOAST_EVENT = 'majia:toast'
     const TIERS = ['resident', 'outline', 'hidden']
+    let lastSessionId = ''
+    let clientCtx = null
 
     const STR = {
       zh: {
@@ -17,7 +20,26 @@ window.__ModuleLoader__.load({
         setDefault: '设为默认', unsetDefault: '取消默认', defaultBadge: '默认',
         copyDone: '已复制为新马甲', defaultDone: '已设为默认（新会话自动穿上）',
         staleTitle: '失效配置（引用的东西已不存在）', prune: '清理失效配置', pruneDone: '已清理失效配置',
-        staleTools: '工具', staleSections: '提示段', staleContexts: '上下文', staleSkills: '技能', staleMessages: '消息种类', staleModel: '模型',
+        staleTools: '工具', staleSections: '提示段', staleContexts: '上下文', staleSkills: '技能', staleMessages: '消息种类', staleTemplates: '命令模板', staleModel: '模型',
+        tabModes: '马甲配置', tabTemplates: '命令模板',
+        tplLabel: '命令模板', tplHint: '控制本马甲能否用 /模板名 参数；展开后只填入输入框草稿，绝不自动发送',
+        tplAll: '全部可用', tplAllow: '仅限白名单', tplOff: '关闭',
+        tplReload: '刷新模板', tplNew: '新建全局模板', tplEmpty: '还没有命令模板。点「新建全局模板」创建一个，或在项目 .majia/prompts/ 下放 .md 文件。',
+        tplName: '命令名（不含 /）', tplNamePh: '例如：review（仅小写字母/数字/_/-）',
+        tplDesc: '说明', tplDescPh: '在 / 补全菜单里显示的一句话说明',
+        tplArgHint: '参数提示（可选）', tplArgHintPh: '例如：<文件路径> [关注点]',
+        tplBody: '模板正文（支持 $1、$@、${1:-默认}）', tplBodyPh: '请帮我审查 $1，重点关注 ${2:-安全性与边界条件}。',
+        tplSave: '保存模板', tplSaved: '模板已保存并刷新命令', tplDel: '删除模板', tplDeleted: '模板已删除',
+        tplCopyGlobal: '复制到全局',
+        tplSrcProject: '项目', tplSrcGlobal: '全局', tplSrcExtra: 'Pi/外部',
+        tplConflict: '与内置命令重名，已跳过注册',
+        tplDraftInserted: '已填入草稿，请检查后发送', tplUndo: '撤销回原草稿', tplDismiss: '关闭',
+        tplConflictTitle: '草稿在生成期间被修改', tplConflictBody: '输入框里现在有新内容，怎么处理刚展开的结果？',
+        tplOverwrite: '覆盖草稿', tplDiscard: '放弃结果', tplCopyResult: '复制结果', tplCopied: '已复制到剪贴板',
+        tplPreview: '展开结果预览', tplReadonlyProj: '项目模板只读（同名项目模板覆盖全局）。复制到全局后可编辑，在非本项目生效。',
+        tplReadonlyExtra: '外部/Pi 目录模板只读。复制到全局后可编辑。',
+        tplCmdUnsupported: '当前宿主不支持注册命令（commands 服务不可用），模板命令不会生效。',
+        tplStaleItem: '已失效（点此移除）', tplNotSavedReload: '保存或刷新后同步',
         name: '名称', namePh: '例如：精简编码 / 纯聊', persona: '人格',
         personaHint: '留空沿用部署人格', model: '模型', modelDef: '沿用会话默认',
         modelCustom: '自定义', skills: '技能目录',
@@ -64,7 +86,27 @@ window.__ModuleLoader__.load({
         setDefault: 'Set as default', unsetDefault: 'Unset default', defaultBadge: 'default',
         copyDone: 'Duplicated as a new majia', defaultDone: 'Default for new sessions',
         staleTitle: 'Stale config (references things that no longer exist)', prune: 'Prune stale config', pruneDone: 'Stale config pruned',
-        staleTools: 'tools', staleSections: 'sections', staleContexts: 'contexts', staleSkills: 'skills', staleMessages: 'message kinds', staleModel: 'model',
+        staleTools: 'tools', staleSections: 'sections', staleContexts: 'contexts', staleSkills: 'skills', staleMessages: 'message kinds', staleTemplates: 'templates', staleModel: 'model',
+        tabModes: 'Majia', tabTemplates: 'Templates',
+        tplLabel: 'Command templates', tplHint: 'Controls /template args in this majia; expanded text fills the draft without auto-sending',
+        tplAll: 'All', tplAllow: 'Allowlist', tplOff: 'Off',
+        tplReload: 'Reload', tplNew: 'New global template', tplEmpty: 'No templates yet. Create a global template or add .md files under .majia/prompts/.',
+        tplName: 'Command name (without /)', tplNamePh: 'e.g. review (lowercase letters, digits, _ or -)',
+        tplDesc: 'Description', tplDescPh: 'One-line description shown in / menu',
+        tplArgHint: 'Argument hint (optional)', tplArgHintPh: 'e.g. <file> [focus]',
+        tplBody: 'Template body ($1, $@, ${1:-default})',
+        tplBodyPh: 'Review $1 focusing on ${2:-safety and edge cases}.',
+        tplSave: 'Save template', tplSaved: 'Template saved and commands reloaded', tplDel: 'Delete', tplDeleted: 'Template deleted',
+        tplCopyGlobal: 'Copy to global',
+        tplSrcProject: 'Project', tplSrcGlobal: 'Global', tplSrcExtra: 'Pi/Extra',
+        tplConflict: 'Conflicts with built-in command; skipped',
+        tplDraftInserted: 'Inserted into draft — review and send', tplUndo: 'Undo', tplDismiss: 'Dismiss',
+        tplConflictTitle: 'Draft changed while generating', tplConflictBody: 'The composer now has new text. What to do with the result?',
+        tplOverwrite: 'Overwrite draft', tplDiscard: 'Discard result', tplCopyResult: 'Copy result', tplCopied: 'Copied to clipboard',
+        tplPreview: 'Result preview', tplReadonlyProj: 'Project template (read-only; overrides global with same name here). Copy to global to edit; applies outside this project.',
+        tplReadonlyExtra: 'Extra/Pi directory template (read-only). Copy to global to edit.',
+        tplCmdUnsupported: 'commands service is unavailable in this host; template commands cannot run.',
+        tplStaleItem: 'Stale (click to remove)', tplNotSavedReload: 'Synced on save or reload',
         name: 'Name', namePh: 'e.g. Lean Dev / Chat', persona: 'Persona',
         personaHint: 'Empty keeps deployment persona', model: 'Model', modelDef: 'Session default',
         modelCustom: 'Custom', skills: 'Skill catalog',
@@ -183,7 +225,11 @@ window.__ModuleLoader__.load({
         : {}
       const response = await fetch(`${API}/${action}`, options)
       const data = await response.json().catch(() => ({}))
-      if (!response.ok || data.ok === false) throw new Error(data.error ?? `HTTP ${response.status}`)
+      if (!response.ok || data.ok === false) {
+        const err = new Error(data.error ?? `HTTP ${response.status}`)
+        err.status = response.status
+        throw err
+      }
       if (data.locale) serverLocale = data.locale
       return data
     }
@@ -193,6 +239,9 @@ window.__ModuleLoader__.load({
     }
     function openEditorModal() {
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(OPEN_EVENT))
+    }
+    function showToast(detail) {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(TOAST_EVENT, { detail }))
     }
 
     // 浮层要 portal 到 body，会脱离主题作用域，所以显式取锚点的实际前景/背景色。
@@ -296,6 +345,7 @@ window.__ModuleLoader__.load({
       }, [session])
 
       React.useEffect(() => { reload() }, [reload])
+      React.useEffect(() => { if (session) lastSessionId = session }, [session])
       React.useEffect(() => {
         window.addEventListener(CHANGE_EVENT, reload)
         return () => window.removeEventListener(CHANGE_EVENT, reload)
@@ -695,6 +745,7 @@ window.__ModuleLoader__.load({
               }),
               style: inputStyle(),
             })))),
+        h(TemplatesAllowField, { mode, patch, t }),
         h(Field, { label: t.tools }, h('div', null,
           h('div', { style: { color: tok.dim, marginBottom: 6, fontSize: 12, lineHeight: 1.5 } }, t.toolsHint),
           h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 } },
@@ -958,7 +1009,7 @@ window.__ModuleLoader__.load({
       const [dirty, setDirty] = React.useState(false)
       const [message, setMessage] = React.useState('')
 
-      const reload = React.useCallback(() => api('state').then(next => {
+      const reload = React.useCallback(() => api(`state${lastSessionId ? `?session=${encodeURIComponent(lastSessionId)}` : ''}`).then(next => {
         setState(next)
         setModes(next.modes ?? [])
         setDirty(false)
@@ -1030,6 +1081,7 @@ window.__ModuleLoader__.load({
         if (item.contexts?.length) parts.push(`${t.staleContexts}: ${item.contexts.join(', ')}`)
         if (item.skills?.length) parts.push(`${t.staleSkills}: ${item.skills.join(', ')}`)
         if (item.messages?.length) parts.push(`${t.staleMessages}: ${item.messages.join(', ')}`)
+        if (item.templates?.length) parts.push(`${t.staleTemplates}: ${item.templates.join(', ')}`)
         if (item.model) parts.push(`${t.staleModel}: ${item.model}`)
         if (item.staleToolOverrides?.length) parts.push(`${t.staleToolOv}: ${item.staleToolOverrides.join(', ')}`)
         if (item.staleParamOverrides?.length) parts.push(`${t.staleParamOv}: ${item.staleParamOverrides.join(', ')}`)
@@ -1044,7 +1096,7 @@ window.__ModuleLoader__.load({
         setMessage('')
         try {
           if (dirty) await api('save', { modes })
-          await api('prune', { mode: mode.id })
+          await api(`prune${lastSessionId ? `?session=${encodeURIComponent(lastSessionId)}` : ''}`, { mode: mode.id })
           await reload()
           setMessage(t.pruneDone)
           notifyChanged()
@@ -1242,29 +1294,386 @@ window.__ModuleLoader__.load({
       }, output))
     }
 
-    // 宽屏独立浮层：挂在 shell.overlay，不再挤在设置弹窗里。
+    // 从外部（命令模板展开 / 嘴替）填入草稿：不自动发送。
+    // 仅当当前草稿非空（结果返回前用户又输入了新内容）时弹确认：覆盖 / 放弃 / 复制。
+    function getInputFor(sessionId) {
+      try {
+        const ctx = clientCtx
+        const actx = ctx?.sessions?.scope?.(sessionId)
+        return actx ? ctx.conversation?.input?.for?.(actx) : null
+      } catch { return null }
+    }
+
+    function readDraft(input) {
+      try { return input?.state?.getSnapshot?.()?.draft ?? '' } catch { return '' }
+    }
+
+    function doFillDraft(input, text, prevDraft, toastText) {
+      input.setDraft(text)
+      input.focus?.()
+      const t = STR[useLang()]
+      showToast({
+        text: toastText || t.tplDraftInserted,
+        undo: () => { input.setDraft(prevDraft); input.focus?.() },
+      })
+    }
+
+    async function copyText(text) {
+      try { await navigator.clipboard.writeText(text); return true } catch { return false }
+    }
+
+    function fillDraftFromExternal(sessionId, text, toastText) {
+      const input = getInputFor(sessionId)
+      if (!input?.setDraft) return
+      const prevDraft = readDraft(input)
+      const t = STR[useLang()]
+      if (prevDraft.trim() !== '') {
+        showConfirm({
+          title: t.tplConflictTitle,
+          body: t.tplConflictBody,
+          preview: text,
+          buttons: [
+            { label: t.tplOverwrite, primary: true, onClick: () => doFillDraft(input, text, prevDraft, toastText) },
+            { label: t.tplDiscard },
+            { label: t.tplCopyResult, onClick: async () => { await copyText(text) } },
+          ],
+        })
+        return
+      }
+      doFillDraft(input, text, prevDraft, toastText)
+    }
+
+    // 马甲表单内「命令模板」范围与白名单：冲突置灰不可选，失效项标红点击移除。
+    function TemplatesAllowField({ mode, patch, t }) {
+      const [list, setList] = React.useState([])
+      const scope = mode.templates?.scope ?? 'all'
+      const allow = mode.templates?.allow ?? []
+
+      const load = React.useCallback(() => {
+        const q = lastSessionId ? `?session=${encodeURIComponent(lastSessionId)}` : ''
+        api(`templates${q}`).then(res => setList(res.templates ?? [])).catch(() => {})
+      }, [])
+      React.useEffect(() => { load() }, [load])
+
+      const known = new Set(list.map(item => item.name))
+      const stale = allow.filter(name => !known.has(name))
+      const toggle = (name) => {
+        const next = new Set(allow)
+        if (next.has(name)) next.delete(name); else next.add(name)
+        patch({ templates: { ...(mode.templates ?? {}), scope: 'allow', allow: [...next] } })
+      }
+
+      return h(Field, { label: t.tplLabel }, h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+        h('div', { style: { color: tok.dim, fontSize: 12, lineHeight: 1.5 } }, t.tplHint),
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+          ['all', 'allow', 'off'].map(sc => h('button', {
+            key: sc, type: 'button',
+            onClick: () => patch({ templates: { ...(mode.templates ?? {}), scope: sc } }),
+            style: pill(scope === sc),
+          }, t[sc === 'all' ? 'tplAll' : sc === 'allow' ? 'tplAllow' : 'tplOff']))),
+        scope === 'allow' && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
+          list.length === 0 && stale.length === 0 && h('span', { style: { fontSize: 12, color: tok.dim } }, t.emptyText),
+          list.map(tpl => {
+            const active = allow.includes(tpl.name)
+            return h('button', {
+              key: tpl.name, type: 'button', disabled: Boolean(tpl.conflict),
+              title: tpl.conflict ? t.tplConflict : (tpl.description || tpl.name),
+              onClick: () => toggle(tpl.name),
+              style: { ...pill(active, true), opacity: tpl.conflict ? .45 : 1 },
+            }, `/${tpl.name}`)
+          }),
+          stale.map(name => h('button', {
+            key: `stale-${name}`, type: 'button',
+            title: t.tplStaleItem,
+            onClick: () => {
+              const next = allow.filter(x => x !== name)
+              patch({ templates: { ...(mode.templates ?? {}), scope: 'allow', allow: next } })
+            },
+            style: { ...pill(false, true), color: '#e5484d', borderColor: '#e5484d' },
+          }, `/${name} ✕`))),
+        scope === 'allow' && stale.length > 0 && h('div', { style: { fontSize: 11, color: '#e5484d' } }, `⚠ ${t.staleTitle}: ${stale.map(n => '/' + n).join(', ')}`)))
+    }
+
+    // 命令模板管理页签：列所有来源模板，全局模板支持新建/编辑/删除并即时重注册，项目/Pi模板只读并可复制到全局。
+    function TemplatesPanel() {
+      const lang = useLang()
+      const t = STR[lang]
+      const [list, setList] = React.useState([])
+      const [supported, setSupported] = React.useState(true)
+      const [selected, setSelected] = React.useState('')
+      const [creating, setCreating] = React.useState(false)
+      const [draft, setDraft] = React.useState({ name: '', description: '', argumentHint: '', body: '' })
+      const [busy, setBusy] = React.useState(false)
+      const [msg, setMsg] = React.useState('')
+
+      const load = React.useCallback(async (pickName) => {
+        setBusy(true)
+        try {
+          const q = lastSessionId ? `?session=${encodeURIComponent(lastSessionId)}` : ''
+          const res = await api(`templates${q}`)
+          const next = res.templates ?? []
+          setSupported(res.commandsSupported !== false)
+          setList(next)
+          const target = pickName
+            ? next.find(item => item.name === pickName)
+            : (next.find(item => item.name === selected) ?? next[0])
+          if (target) {
+            setCreating(false)
+            setSelected(target.name)
+            setDraft({ name: target.name, description: target.description || '', argumentHint: target.argumentHint || '', body: target.body || '' })
+          } else {
+            setSelected('')
+          }
+        } catch (error) {
+          setMsg(String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }, [selected])
+
+      React.useEffect(() => { void load() }, [])
+
+      const current = creating ? null : list.find(item => item.name === selected)
+      const isGlobal = creating || current?.source === 'global'
+      const srcLabel = (src) => src === 'project' ? t.tplSrcProject : src === 'global' ? t.tplSrcGlobal : t.tplSrcExtra
+
+      const startNew = () => {
+        setCreating(true)
+        setSelected('')
+        setMsg('')
+        setDraft({ name: '', description: '', argumentHint: '', body: '' })
+      }
+      const pick = (item) => {
+        setCreating(false)
+        setSelected(item.name)
+        setMsg('')
+        setDraft({ name: item.name, description: item.description || '', argumentHint: item.argumentHint || '', body: item.body || '' })
+      }
+      const doSave = async (payload) => {
+        setBusy(true)
+        setMsg('')
+        try {
+          await api(`template-save${lastSessionId ? `?session=${encodeURIComponent(lastSessionId)}` : ''}`, payload)
+          await load(payload.name.trim())
+          setMsg(t.tplSaved)
+          notifyChanged()
+        } catch (error) {
+          setMsg(String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+      const save = () => doSave(draft)
+      const remove = () => {
+        if (!current) return
+        showConfirm({
+          title: t.tplDel,
+          body: `/${current.name}`,
+          buttons: [
+            { label: t.tplDel, primary: true, onClick: async () => {
+              setBusy(true)
+              try {
+                await api(`template-delete${lastSessionId ? `?session=${encodeURIComponent(lastSessionId)}` : ''}`, { name: current.name })
+                setSelected('')
+                await load()
+                setMsg(t.tplDeleted)
+                notifyChanged()
+              } catch (error) { setMsg(String(error?.message ?? error)) } finally { setBusy(false) }
+            } },
+            { label: t.tplDiscard },
+          ],
+        })
+      }
+      const reloadDisk = async () => {
+        setBusy(true)
+        setMsg('')
+        try {
+          const q = lastSessionId ? `?session=${encodeURIComponent(lastSessionId)}` : ''
+          const res = await api(`templates-reload${q}`, {})
+          setList(res.templates ?? [])
+          setMsg(t.tplNotSavedReload)
+          await load(draft.name)
+          notifyChanged()
+        } catch (error) {
+          setMsg(String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+      const copyToGlobal = async () => {
+        if (!current) return
+        const alreadyGlobal = list.some(item => item.name === current.name && item.source === 'global')
+        const doCopy = () => doSave({ name: current.name, description: current.description || '', argumentHint: current.argumentHint || '', body: current.body || '' })
+        if (alreadyGlobal) {
+          showConfirm({
+            title: t.tplCopyGlobal,
+            body: `/${current.name}`,
+            buttons: [
+              { label: t.tplCopyGlobal, primary: true, onClick: doCopy },
+              { label: t.tplDiscard },
+            ],
+          })
+        } else {
+          await doCopy()
+        }
+      }
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
+        !supported && h('div', { style: { margin: '8px 16px 0', padding: '8px 10px', borderRadius: 8, border: '1px solid #e5484d', fontSize: 12, color: '#e5484d' } }, t.tplCmdUnsupported),
+        h('div', { style: { display: 'flex', flex: 1, minHeight: 0, padding: 16, gap: 16 } },
+        h('div', { style: { width: 250, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 6, overflowY: 'auto' } },
+          h('div', { style: { display: 'flex', gap: 6, marginBottom: 4 } },
+            h('button', { type: 'button', onClick: startNew, style: { ...pill(true, true), flex: 1 } }, `+ ${t.tplNew}`),
+            h('button', { type: 'button', onClick: reloadDisk, disabled: busy, style: pill(false, true) }, t.tplReload)),
+          list.length === 0 && h('div', { style: { fontSize: 12, color: tok.dim, lineHeight: 1.5, padding: 8 } }, t.tplEmpty),
+          list.map(item => h('button', {
+            key: item.name, type: 'button', onClick: () => pick(item),
+            style: {
+              textAlign: 'left', padding: '7px 10px', borderRadius: 8, cursor: 'pointer', font: 'inherit',
+              border: `1px solid ${!creating && item.name === selected ? tok.accent : tok.border}`,
+              background: !creating && item.name === selected ? tok.accentBg : 'transparent', color: tok.text,
+            },
+          },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+            h('span', { style: { fontFamily: 'ui-monospace, monospace', fontWeight: 500 } }, `/${item.name}`),
+            h('span', { style: { fontSize: 10, padding: '1px 5px', borderRadius: 4, border: `1px solid ${tok.border}`, color: tok.dim } }, srcLabel(item.source)),
+            item.conflict && h('span', { title: t.tplConflict, style: { fontSize: 10, color: '#e5484d' } }, '⚠')),
+          h('div', { style: { fontSize: 11, color: tok.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 } },
+            item.conflict ? t.tplConflict : (item.description || item.path))))),
+        h('div', { style: { flex: 1, minWidth: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 } },
+          msg && h('div', { style: { fontSize: 12, color: tok.accent } }, msg),
+          (!creating && !current) && h('div', { style: { color: tok.dim, fontSize: 13 } }, t.tplEmpty),
+          (creating || current) && h(React.Fragment, null,
+            current?.conflict && h('div', { style: { padding: '8px 10px', borderRadius: 8, border: '1px solid #e5484d', fontSize: 12, color: '#e5484d' } }, `⚠ ${t.tplConflict}`),
+            current?.error && h('div', { style: { padding: '8px 10px', borderRadius: 8, border: '1px solid #e5484d', fontSize: 12, color: '#e5484d' } }, current.error),
+            !isGlobal && current && h('div', { style: { padding: '8px 10px', borderRadius: 8, border: `1px solid ${tok.border}`, background: tok.bg2, fontSize: 12, color: tok.dim, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+              h('div', { style: { minWidth: 0, overflowWrap: 'anywhere' } },
+                `${current.source === 'project' ? t.tplReadonlyProj : t.tplReadonlyExtra} (${current.path})`),
+              h('button', { type: 'button', onClick: copyToGlobal, disabled: busy, style: { ...pill(true, true), flexShrink: 0 } }, t.tplCopyGlobal)),
+            h(Field, { label: t.tplName }, h('input', {
+              value: draft.name, disabled: !creating, placeholder: t.tplNamePh,
+              onChange: e => setDraft(d => ({ ...d, name: e.target.value })),
+              style: { ...inputStyle(), opacity: creating ? 1 : .7 },
+            })),
+            h(Field, { label: t.tplDesc }, h('input', {
+              value: draft.description, disabled: !isGlobal, placeholder: t.tplDescPh,
+              onChange: e => setDraft(d => ({ ...d, description: e.target.value })),
+              style: inputStyle(),
+            })),
+            h(Field, { label: t.tplArgHint }, h('input', {
+              value: draft.argumentHint, disabled: !isGlobal, placeholder: t.tplArgHintPh,
+              onChange: e => setDraft(d => ({ ...d, argumentHint: e.target.value })),
+              style: inputStyle(),
+            })),
+            h(Field, { label: t.tplBody }, h('textarea', {
+              rows: 10, value: draft.body, disabled: !isGlobal, placeholder: t.tplBodyPh,
+              onChange: e => setDraft(d => ({ ...d, body: e.target.value })),
+              style: { ...inputStyle(), resize: 'vertical', fontFamily: 'ui-monospace, monospace', fontSize: 12 },
+            })),
+            isGlobal && h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+              h('button', { type: 'button', onClick: save, disabled: busy, style: pill(true) }, t.tplSave),
+              !creating && h('button', { type: 'button', onClick: remove, disabled: busy, style: pill(false) }, t.tplDel))))))
+    }
+
+    // 通用确认弹窗：挂在 shell.overlay 顶层，可被草稿冲突/删除确认复用。
+    const CONFIRM_EVENT = 'majia:confirm'
+    function showConfirm(detail) {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CONFIRM_EVENT, { detail }))
+    }
+
+    // 宽屏独立浮层：挂在 shell.overlay，含页签、非阻塞草稿撤回提示与通用确认框。
     function ModeModal() {
       const lang = useLang()
       const t = STR[lang]
       const [open, setOpen] = React.useState(false)
+      const [tab, setTab] = React.useState('modes')
+      const [toast, setToast] = React.useState(null)
+      const [confirm, setConfirm] = React.useState(null)
       const [theme, setTheme] = React.useState({ color: '#e6e6e6', bg: '#18181b' })
+      const timerRef = React.useRef(null)
 
       React.useEffect(() => {
         const onOpen = () => {
           setTheme(readTheme(document.body))
           setOpen(true)
         }
-        const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+        const onToast = (e) => {
+          if (timerRef.current) clearTimeout(timerRef.current)
+          setTheme(readTheme(document.body))
+          setToast(e.detail || null)
+          timerRef.current = setTimeout(() => setToast(null), 6500)
+        }
+        const onConfirm = (e) => {
+          setTheme(readTheme(document.body))
+          setConfirm(e.detail || null)
+        }
+        const onKey = (e) => {
+          if (e.key === 'Escape') {
+            if (confirm) setConfirm(null)
+            else setOpen(false)
+          }
+        }
         window.addEventListener(OPEN_EVENT, onOpen)
+        window.addEventListener(TOAST_EVENT, onToast)
+        window.addEventListener(CONFIRM_EVENT, onConfirm)
         document.addEventListener('keydown', onKey)
         return () => {
+          if (timerRef.current) clearTimeout(timerRef.current)
           window.removeEventListener(OPEN_EVENT, onOpen)
+          window.removeEventListener(TOAST_EVENT, onToast)
+          window.removeEventListener(CONFIRM_EVENT, onConfirm)
           document.removeEventListener('keydown', onKey)
         }
-      }, [])
+      }, [confirm])
 
-      if (!open) return null
-      return h('div', {
+      const toastBar = toast && h('div', {
+        style: {
+          position: 'fixed', bottom: 20, right: 20, zIndex: 9999,
+          display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10,
+          background: theme.bg, color: theme.color, border: `1px solid ${tok.border}`,
+          boxShadow: '0 10px 30px rgba(0,0,0,.35)', fontSize: 12, maxWidth: 'min(560px, 90vw)',
+        },
+      },
+      h('span', null, toast.text),
+      typeof toast.undo === 'function' && h('button', {
+        type: 'button',
+        onClick: () => { try { toast.undo() } finally { setToast(null) } },
+        style: { ...pill(true, true), whiteSpace: 'nowrap' },
+      }, toast.undoLabel || t.tplUndo),
+      h('button', {
+        type: 'button', onClick: () => setToast(null),
+        style: { background: 'transparent', border: 'none', color: tok.dim, cursor: 'pointer', fontSize: 14 },
+      }, '×'))
+
+      const confirmBox = confirm && h('div', {
+        onClick: (e) => { if (e.target === e.currentTarget) setConfirm(null) },
+        style: {
+          position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(0,0,0,.55)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
+        },
+      },
+      h('div', {
+        style: {
+          width: 'min(520px, 92vw)', maxHeight: '80vh', overflowY: 'auto',
+          background: theme.bg, color: theme.color, border: `1px solid ${tok.border}`,
+          borderRadius: 12, padding: 16, display: 'flex', flexDirection: 'column', gap: 10,
+        },
+      },
+      h('div', { style: { fontWeight: 600, fontSize: 14 } }, confirm.title || ''),
+      confirm.body && h('div', { style: { fontSize: 12, color: tok.dim, lineHeight: 1.6 } }, confirm.body),
+      confirm.preview && h('pre', {
+        style: {
+          margin: 0, maxHeight: 200, overflow: 'auto', padding: 10, borderRadius: 8,
+          border: `1px solid ${tok.border}`, background: tok.bg2 || 'transparent',
+          fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+        },
+      }, confirm.preview),
+      h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' } },
+        (confirm.buttons ?? []).map((b, i) => h('button', {
+          key: i, type: 'button',
+          onClick: async () => {
+            const fn = b.onClick
+            setConfirm(null)
+            try { if (fn) await fn() } catch { /* ignore */ }
+          },
+          style: b.primary ? pill(true) : pill(false),
+        }, b.label)))))
+
+      const editorBox = open && h('div', {
         onClick: (e) => { if (e.target === e.currentTarget) setOpen(false) },
         style: {
           position: 'fixed', inset: 0, zIndex: 9998, background: 'rgba(0,0,0,.52)',
@@ -1283,11 +1692,14 @@ window.__ModuleLoader__.load({
       h('div', {
         style: {
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          padding: '12px 16px', borderBottom: `1px solid ${tok.border}`, flexShrink: 0,
+          padding: '12px 16px', borderBottom: `1px solid ${tok.border}`, flexShrink: 0, gap: 12,
         },
       },
-      h('div', { style: { fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 } },
-        h('span', null, '🎭'), h('span', null, t.title)),
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+        h('span', { style: { fontWeight: 600, fontSize: 15 } }, `🎭 ${t.title}`),
+        h('div', { style: { display: 'flex', gap: 6 } },
+          h('button', { type: 'button', onClick: () => setTab('modes'), style: pill(tab === 'modes', true) }, t.tabModes),
+          h('button', { type: 'button', onClick: () => setTab('templates'), style: pill(tab === 'templates', true) }, t.tabTemplates))),
       h('button', {
         type: 'button', onClick: () => setOpen(false),
         style: {
@@ -1295,7 +1707,10 @@ window.__ModuleLoader__.load({
           background: 'transparent', color: tok.text, cursor: 'pointer', fontSize: 16, lineHeight: 1,
         },
       }, '×')),
-      h(Panel, null)))
+      tab === 'templates' ? h(TemplatesPanel, null) : h(Panel, null)))
+
+      if (!open && !toast && !confirm) return null
+      return h(React.Fragment, null, toastBar, editorBox, confirmBox)
     }
 
     // 设置页里只留一个入口按钮，点开走宽屏浮层。
@@ -1313,8 +1728,31 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'conversation', 'sessions'],
       apply(ctx) {
+        clientCtx = ctx
+        ctx.on?.('command/executed', async (sessionId, cmdName, result) => {
+          if (!result || !sessionId || !cmdName) return
+          if (result.kind === 'error') {
+            // DSH 客户端对带 input 命令的 error 结果不弹提示；模板作用域拒绝在这里用非阻塞 toast 明确告知原因。
+            const msg = String(result.text || '')
+            if (msg === '当前马甲已关闭模板命令' || msg === 'Templates are disabled for this majia'
+              || /^当前马甲不允许模板 \//.test(msg) || /^Template \/.+ is not allowed for this majia$/.test(msg)) {
+              showToast({ text: msg })
+            }
+            return
+          }
+          if (result.kind !== 'success') return
+          lastSessionId = sessionId
+          try {
+            const data = await api('template-take', { session: sessionId, name: cmdName })
+            if (typeof data?.text !== 'string') return
+            const t = STR[useLang()]
+            fillDraftFromExternal(sessionId, data.text, t.tplDraftInserted)
+          } catch (error) {
+            // 非模板命令或待取已消费（404）静默忽略
+          }
+        })
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name: 'conversation.input.left', id: 'majia-chip', order: 20,
         }, Chip))

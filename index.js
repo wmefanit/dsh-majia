@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { LOCALES, makeT, resolveLocale } from './i18n.js'
+import { createTemplateFeature, TEMPLATE_NAME_RE } from './templates.js'
 
 export const name = 'majia'
 export const inject = ['tools', 'systemPrompt', 'webServer']
@@ -215,6 +216,20 @@ function validateModes(modes, requiredContexts = new Set()) {
       if (!hints || typeof hints !== 'object' || Array.isArray(hints)) throw new Error(`mode ${mode.id}: tools.outlineHints 必须是对象`)
       for (const [toolName, text] of Object.entries(hints)) {
         if (typeof text !== 'string') throw new Error(`tools.outlineHints.${toolName} 必须是字符串`)
+      }
+    }
+    const tplRule = mode.templates
+    if (tplRule !== undefined) {
+      if (!tplRule || typeof tplRule !== 'object' || Array.isArray(tplRule)) throw new Error(`mode ${mode.id}: templates 必须是对象`)
+      if (tplRule.scope !== undefined && !['all', 'allow', 'off'].includes(tplRule.scope)) {
+        throw new Error(`mode ${mode.id}: templates.scope 非法：${String(tplRule.scope)}（仅支持 all/allow/off）`)
+      }
+      if (tplRule.allow !== undefined) {
+        if (!Array.isArray(tplRule.allow) || tplRule.allow.some(name => typeof name !== 'string' || name.trim() === '')) {
+          throw new Error(`mode ${mode.id}: templates.allow 必须是非空字符串数组`)
+        }
+        const badName = tplRule.allow.find(name => !TEMPLATE_NAME_RE.test(name))
+        if (badName !== undefined) throw new Error(`mode ${mode.id}: templates.allow 含非法模板名：${badName}`)
       }
     }
   }
@@ -466,15 +481,17 @@ function auditMode(mode, inv) {
   const staleOutlineHints = complete ? uniq(Object.keys(t.outlineHints ?? {}).filter(name => !tools.has(name))) : []
   const staleSectionOverrides = complete ? uniq(Object.keys(mode.sections?.overrides ?? {}).filter(name => !sections.has(name))) : []
   const staleContextOverrides = complete ? uniq(Object.keys(mode.contexts?.overrides ?? {}).filter(name => !sections.has(name))) : []
+  const knownTemplates = Array.isArray(inv.templates) ? new Set(inv.templates.map(item => typeof item === 'string' ? item : item?.name).filter(Boolean)) : null
+  const staleTemplates = knownTemplates ? uniq((mode.templates?.allow ?? []).filter(name => !knownTemplates.has(name))) : []
   const total = staleTools.length + staleSections.length + staleContexts.length
     + staleSkills.length + staleMessages.length + staleMessageOverrides.length + (staleModel ? 1 : 0)
     + staleToolOverrides.length + staleParamOverrides.length + staleOutlineHints.length
-    + staleSectionOverrides.length + staleContextOverrides.length
+    + staleSectionOverrides.length + staleContextOverrides.length + staleTemplates.length
   return {
     tools: staleTools, sections: staleSections, contexts: staleContexts,
     skills: staleSkills, messages: staleMessages, staleMessageOverrides, model: staleModel,
     staleToolOverrides, staleParamOverrides, staleOutlineHints,
-    staleSectionOverrides, staleContextOverrides, total,
+    staleSectionOverrides, staleContextOverrides, templates: staleTemplates, total,
   }
 }
 
@@ -509,6 +526,7 @@ function pruneMode(mode, audit) {
   if (Array.isArray(mode.skills?.allow)) mode.skills.allow = mode.skills.allow.filter(name => !audit.skills.includes(name))
   if (Array.isArray(mode.messages?.drop)) mode.messages.drop = mode.messages.drop.filter(name => !audit.messages.includes(name))
   if (mode.messages?.overrides) for (const name of audit.staleMessageOverrides ?? []) delete mode.messages.overrides[name]
+  if (Array.isArray(mode.templates?.allow) && Array.isArray(audit.templates)) mode.templates.allow = mode.templates.allow.filter(name => !audit.templates.includes(name))
   if (audit.model) mode.model = { provider: '', model: '' }
 }
 
@@ -1352,7 +1370,17 @@ export async function apply(ctx, config = {}) {
   SECTION_LABELS = config.sectionLabels && typeof config.sectionLabels === 'object' ? config.sectionLabels : {}
   const home = process.env.DSH_HOME ?? join(process.env.HOME ?? '/tmp', '.dsh')
   stateFile = config.stateFile || join(home, 'majia.json')
-  ready = loadState()
+  const templateFeature = createTemplateFeature({
+    ctx,
+    getStateFile: () => stateFile,
+    effectiveModeId,
+    modeOf,
+    getLocale: () => locale,
+    config,
+    liveAgents: () => liveAgents(ctx),
+  })
+  ctx.effect(() => () => templateFeature.dispose())
+  ready = loadState().then(() => templateFeature.syncCommands())
   skillFreePath = config.skillFreePath !== false
   if (skillFreePath) patchSkillTools(ctx)
 
@@ -1669,6 +1697,9 @@ export async function apply(ctx, config = {}) {
         }
         if (req.method === 'GET' && action === 'state') {
           const inv = await inventory(ctx)
+          const agent = session ? findAgent(ctx, session) : undefined
+          const templateNames = agent ? await templateFeature.namesFor(agent) : undefined
+          const invFull = templateNames ? { ...inv, templates: templateNames } : inv
           const toolNames = (inv.tools ?? []).map(tool => tool.name)
           const sectionNames = (inv.sections ?? []).map(part => part.name)
           send(200, {
@@ -1681,7 +1712,7 @@ export async function apply(ctx, config = {}) {
             autoDrop: Object.fromEntries(state.modes.map(mode =>
               [mode.id, autoDropForMode(mode, toolNames, sectionNames)])),
             // 配置里引用了已不存在的东西，给界面标出来。
-            audit: Object.fromEntries(state.modes.map(mode => [mode.id, auditMode(mode, inv)])),
+            audit: Object.fromEntries(state.modes.map(mode => [mode.id, auditMode(mode, invFull)])),
             // 注册表里已经没有对应工具的 tool:* 提示段（插件被停用后会残留）。
             orphanSections: toolNames.length === 0 ? [] : (inv.sections ?? [])
               .map(part => part.name)
@@ -1860,11 +1891,13 @@ export async function apply(ctx, config = {}) {
           if (inv.scoped !== true) {
             throw new Error(t('ui.error.noSessionForPrune'))
           }
+          const agent = session ? findAgent(ctx, session) : undefined
+          const invFull = agent ? { ...inv, templates: await templateFeature.namesFor(agent) } : inv
           const only = body.mode ? String(body.mode) : ''
           const removed = {}
           for (const mode of state.modes) {
             if (only && mode.id !== only) continue
-            const audit = auditMode(mode, inv)
+            const audit = auditMode(mode, invFull)
             if (audit.total === 0) continue
             pruneMode(mode, audit)
             removed[mode.id] = audit
@@ -1893,6 +1926,7 @@ export async function apply(ctx, config = {}) {
           send(200, { ok: true, mode: clone, modes: state.modes })
           return
         }
+        if (await templateFeature.handleApi({ req, action, url, session, agent: session ? findAgent(ctx, session) : undefined, send })) return
         send(404, { ok: false, error: 'unknown endpoint' })
       } catch (error) {
         send(500, { ok: false, error: String(error?.message ?? error) })
