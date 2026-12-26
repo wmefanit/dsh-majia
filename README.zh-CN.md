@@ -146,11 +146,19 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
       - kind: my-plugin-context
         source: dsh-my-plugin
         desc: 我的插件上下文
+
+    # 可选：tool call arguments JSON 解析失败时的纠偏重试（全局生效，不依赖马甲）
+    toolJsonRepair:
+      enabled: true       # false 关闭
+      maxRetries: 2       # 纠偏重试上限；达上限直接结束本轮，不再盲重试
+      delayMs: 100        # 重试前短延迟（毫秒）
 ```
 
 状态存在 `$DSH_HOME/majia.json`（老安装会自动读 `mode-panel.json`）。`locale` 同时决定界面和模型侧文案。
 
 内置的段标签与消息种类只覆盖 DSH 自带插件。第三方插件的段会显示成通用标签（`内置工具 (名字)` / `系统/插件`），在上面补一条就有名字了——这样插件本身不必假设你装了哪些扩展。
+
+`toolJsonRepair`：模型发出的 tool call arguments 不是合法 JSON（`INVALID_TOOL_ARGUMENTS`）时，插件在 `agent/request-error` 最外层拦截（排在 `dsh-llm-retry` 之前），把工具名、解析错误与出错点前后片段经 runtime-context 回传给模型并重试（默认 2 次、短延迟）；重试成功、进入下一步、达上限或 agent 销毁即清空，不写进持久对话历史。达上限直接结束本轮，不交给 `dsh-llm-retry` 盲重试。若全局 `cordis.patch.yml` 的 provider `retryableCodes` 里仍列了 `INVALID_TOOL_ARGUMENTS`，建议移除（插件启用时该 code 不会落到 `dsh-llm-retry`；移除可避免插件关闭时回到盲重试）。
 
 ### 实现方式
 
