@@ -25,6 +25,7 @@
   "files": [
     "index.js",
     "client.js",
+    "zuiti.js",
     "i18n.js",
     "cordis.patch.yml",
     "icon.svg",

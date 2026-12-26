@@ -52,6 +52,7 @@
 - 批量 `describe` / `call`，一轮里查或调多个能力。
 - 中英文界面，模型侧文案跟随同一 locale。
 - 可选：让内置 `skill` 工具接受路径（绝对路径、`~/`、相对工作目录），配置根目录之外的技能也能读。
+- 嘴替：结合当前会话完整上下文和你的草稿意图，代写一段「以你的口吻回复 AI」的草稿，只填进输入框，绝不自动发送。多套提示词库可新建、改名、编辑、复制、删除、设全局默认；每个马甲可单独开关和选默认提示词组。
 
 ### 安装
 
@@ -111,6 +112,18 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 
 `describe` 返回完整说明和完整 JSON schema；`call` 走正常工具管线。
 
+#### 嘴替
+
+1. **意图草稿**：可先在输入框写关键词或大意（可留空，但会话里也没有任何消息、草稿为空时不能生成）。
+2. **打开**：点输入框左侧 `🗣 嘴替`（紧挨 `🎭 马甲` 胶囊右侧）。当前马甲关闭了嘴替时按钮置灰并提示，不消失。
+3. **弹层**：顶部主按钮「生成」（打开即聚焦，回车可直接触发）；下方灰字显示 `提示词组 · 模型`；中间是提示词组单选列表；「更多选项 ▾」里可临时覆盖模型（只本次生效，不改马甲的模型设置）。
+4. **生成中**：不锁页面，可关浮层继续看聊天记录；胶囊变成 `生成中… ✕`，点 `✕` 或浮层里的「取消」即可中止。失败时浮层显示行内原因和「重试」，原草稿不动。
+5. **填入草稿**：
+   - 生成期间你没再改草稿：直接替换并给出非阻塞提示「已填入草稿，请检查后发送 · 撤销回原草稿」（撤销可恢复请求前的草稿）。
+   - 生成期间你又手改了草稿：弹确认框让你选「覆盖草稿 / 放弃结果 / 复制结果」。
+   - 只调用草稿填充并聚焦输入框，**绝不自动发送**。
+6. **管理提示词**：宽屏弹窗的「嘴替提示词」页签（或嘴替弹层「管理提示词库」）支持新建、改名、编辑正文、删除、复制为新提示词、设为全局默认。内置 `zt-classic`（经典嘴替）可编辑、可复制，不可删。每个马甲在「马甲配置 → 嘴替」里单独控制开关与默认提示词组（不指定则跟随全局默认）。
+
 ### 接口
 
 宿主在 `/majia/api` 下开：
@@ -126,6 +139,10 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 | `POST default` | 设置默认马甲 |
 | `POST duplicate` | 复制马甲当模板 |
 | `POST prune` | 清理失效引用 |
+| `GET zuiti[?session=]` | 嘴替提示词列表、全局默认、当前马甲生效开关与提示词、当前模型与可选模型、`hasContext`、`llmSupported`、`loadError` |
+| `POST zuiti-save` | 保存提示词库：`{prompts?, deletePromptId?, defaultPromptId?}`（`prompts` 为全量；新建项 `id` 留空自动生成；内置 `zt-classic` 不可删） |
+| `POST zuiti-generate` | 一次性生成 `{session, promptId?, model?, draft?, requestId?}` → `{ok, text, provider, model, promptId, promptName}`；取消/超时返回状态 499，其余失败返回错误文案，绝不自动发送 |
+| `POST zuiti-cancel` | 按 `{requestId}` 取消正在进行的嘴替生成 |
 
 ### 配置
 
@@ -136,6 +153,7 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
     locale: zh            # zh | en；默认取 DSH_MAJIA_LOCALE，其次 $LANG
     stateFile: ~/.dsh/majia.json
     skillFreePath: true   # false 关闭 skill 工具的路径支持
+    zuitiTimeoutMs: 180000 # 单次嘴替生成超时（毫秒），默认 180s
 
     # 可选：给本插件不认识的插件段加标签
     sectionLabels:
@@ -150,6 +168,10 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 
 状态存在 `$DSH_HOME/majia.json`（老安装会自动读 `mode-panel.json`）。`locale` 同时决定界面和模型侧文案。
 
+每个马甲可带 `zuiti: { enabled: true, promptId: 'zt-classic' }`（`enabled` 缺省 `true`；`promptId` 省略或删除该字段时跟随全局默认）。`audit` 会把不存在的 `promptId` 标到 `audit[mode].zuiti` 并计入 `total`，「清理失效配置」将其回退为当前全局默认。
+
+嘴替提示词库存放在 `$DSH_HOME/majia-zuiti.json`（若覆盖了 `config.stateFile`，则放在 `dirname(stateFile)` 下）：与马甲配置分离，保存时用临时文件 + rename 原子写入；文件损坏时回退内置提示词并在 `GET zuiti` 的 `loadError` 中报告，下次保存即修复。
+
 内置的段标签与消息种类只覆盖 DSH 自带插件。第三方插件的段会显示成通用标签（`内置工具 (名字)` / `系统/插件`），在上面补一条就有名字了——这样插件本身不必假设你装了哪些扩展。
 
 ### 实现方式
@@ -159,6 +181,7 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 - **提示段与人格**：在会话自己的作用域注册同名段落，空文本＝删除，有内容＝替换部署人格，dispose 即恢复。
 - **技能目录**：`agent/pre-step` 里整条丢弃或按白名单裁剪。
 - **模型**：`agent.model.select()`。
+- **嘴替**：读取 `agent.session.deriveMessages()`（已含 surface 的 `system/message`）并追加所选提示词与当前草稿意图，调 `ctx.llm.stream` 做单次流式生成（拼接 `text-delta`）。**不传 `tools`、不传 `sessionId`**：不触发工具调用、不写会话日志、不改当前马甲或模型选择，结果只回传给前端填草稿。超时（`zuitiTimeoutMs`）、HTTP 连接关闭、`agent/disposed`、插件卸载或显式取消都会中止请求。
 - **缓存**：工具 5s、段落 30s、技能 2min、模型 10min；`tools/change` 与 `agent/created` 主动失效。
 
 ### 贡献
@@ -179,6 +202,9 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 - 大纲只给名字加一句提示，完整参数靠 `capability({action:"describe"})` 查。
 - 技能目录裁剪依赖 `<available_skills>` 的文本格式，格式变了会自动跳过。
 - 没有打开的会话时审计会拒绝执行——那时作用域视图不完整，按它清理会误删正常配置。
+- 嘴替依赖宿主 `llm` 服务；每次生成带全量会话上下文，长会话的输入 token 开销随上下文增长。
+- 嘴替提示词库通过面板/API 管理，直接手改磁盘上的 `majia-zuiti.json` 不会自动重载（需重载插件）。
+- 嘴替本轮只做全上下文文本生成，不含工具调用路线（`ztask` 另行评审）。
 
 ## License
 

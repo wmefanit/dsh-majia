@@ -52,6 +52,7 @@ What that buys:
 - Batch `describe` / `call` — inspect or run several capabilities in one turn.
 - `zh` / `en` UI, and the model-facing text follows the same locale.
 - Optional: let the built-in `skill` tool accept a path (absolute, `~/`, or relative to the working directory), so skills outside the configured roots are readable.
+- Zuiti prompt helper: writes a reply *in your voice* to the AI from the full session context plus your draft intent, and puts it in the composer only — it never sends for you. Multiple prompt sets (create, rename, edit, duplicate, delete, set global default) and per-majia enable/default-prompt settings.
 
 ## Install
 
@@ -111,6 +112,18 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 
 `describe` returns the full description and the complete JSON schema. `call` runs through the normal tool pipeline.
 
+### Zuiti prompt helper
+
+1. **Draft intent** — optionally type a few words of what you want to say in the composer (can be empty unless the session has no messages and the draft is also empty).
+2. **Open** — click `🗣 嘴替` left of the composer (right next to `🎭 Majia`). When the current majia disables Zuiti, the chip stays visible, dimmed, with a hint.
+3. **Popover** — the primary `Generate` button on top (focused on open, so Enter runs it); below it a muted summary `prompt set · model`; a radio list of prompt sets; and `More options ▾` with a one-off model override (this request only, never written back to the majia).
+4. **While generating** — the page stays usable and you can close the popover. The chip turns into `生成中… ✕`; click `✕` or `Cancel` in the popover to abort. On failure the popover shows the inline reason and a `Retry` button; your draft is untouched.
+5. **Filling the draft**:
+   - If you did not edit the draft while it ran: it is replaced and a non-blocking toast offers `Undo to original draft`.
+   - If you edited the draft meanwhile: a confirm dialog asks `Overwrite draft / Discard result / Copy result`.
+   - It only calls draft-fill and focuses the composer — **it never submits**.
+6. **Manage prompts** — the `Zuiti prompts` tab in the wide modal (or `Manage prompts` in the popover) lets you create, rename, edit, delete, duplicate, and set the global default. The built-in `zt-classic` can be edited and duplicated, but not deleted. Each majia has its own Zuiti enable switch and default prompt set under the `Majia` tab (unset = follow global default).
+
 ## API
 
 Served under `/majia/api`:
@@ -126,6 +139,10 @@ Served under `/majia/api`:
 | `POST default` | set the default majia for sessions that never chose one |
 | `POST duplicate` | clone a majia as a template |
 | `POST prune` | drop stale references |
+| `GET zuiti[?session=]` | Zuiti prompt sets, global default, effective per-majia enable/prompt, current & available models, `hasContext`, `llmSupported`, `loadError` |
+| `POST zuiti-save` | Save prompt library: `{prompts?, deletePromptId?, defaultPromptId?}` (`prompts` is the full list; empty `id` auto-generates one; built-in `zt-classic` cannot be deleted) |
+| `POST zuiti-generate` | One-shot generation `{session, promptId?, model?, draft?, requestId?}` → `{ok, text, provider, model, promptId, promptName}`; returns 499 on cancel/timeout and error text on failure; never sends to the conversation |
+| `POST zuiti-cancel` | Cancel an in-flight Zuiti generation by `{requestId}` |
 
 ## Configuration
 
@@ -136,6 +153,7 @@ Served under `/majia/api`:
     locale: zh            # zh | en; default: DSH_MAJIA_LOCALE, else $LANG
     stateFile: ~/.dsh/majia.json
     skillFreePath: true   # false disables the path-accepting skill tool
+    zuitiTimeoutMs: 180000 # timeout for one Zuiti generation (ms), default 180s
 
     # Optional. Label sections contributed by plugins this build does not know.
     sectionLabels:
@@ -150,6 +168,10 @@ Served under `/majia/api`:
 
 State lives in `$DSH_HOME/majia.json` (older installs are read from `mode-panel.json` automatically). `locale` drives both the UI and the model-facing text.
 
+A majia may carry `zuiti: { enabled: true, promptId: 'zt-classic' }` (`enabled` defaults to `true`; omit `promptId` to follow the global default). `audit` flags a missing `promptId` as `audit[mode].zuiti` (counted in `total`), and pruning resets it to the current global default.
+
+The Zuiti prompt library lives in `$DSH_HOME/majia-zuiti.json` (or under `dirname(stateFile)` when `config.stateFile` is overridden), separate from majia state, and is written atomically via a temp file + rename. If the file is corrupt, Zuiti falls back to the built-in prompt and reports `loadError` in `GET zuiti`; the next save repairs the file.
+
 The built-in section labels and message-kind list cover DSH's own plugins only. Third-party plugins are labelled generically (`Built-in tool (name)` / `System / plugin`) until you add them above — that keeps the plugin free of assumptions about which extras you run.
 
 ## How it works
@@ -159,6 +181,7 @@ The built-in section labels and message-kind list cover DSH's own plugins only. 
 - **Sections & persona** — registers same-named sections in the session's own prompt scope; empty text removes them, non-empty replaces the deployment persona. Disposing restores the original.
 - **Skill catalog** — `agent/pre-step` drops the whole `<available_skills>` message or trims it to an allowlist.
 - **Model** — `agent.model.select()`.
+- **Zuiti** — reads `agent.session.deriveMessages()` (already includes surface `system/message`), appends the chosen prompt and the current draft intent, and runs a single `ctx.llm.stream` call (concatenating `text-delta`). It passes **no `tools` and no `sessionId`**: it cannot call tools, writes nothing to the session log, and does not change the majia or model selection; the text goes back to the client to fill the draft. Timeout (`zuitiTimeoutMs`), HTTP socket close, `agent/disposed`, plugin disposal, or an explicit cancel all abort the stream.
 - **Caching** — tools 5s, sections 30s, skills 2min, models 10min; invalidated on `tools/change` and `agent/created`.
 
 ## Contributing
@@ -179,6 +202,9 @@ Please keep patches small and explain the failure mode they fix. Code style is "
 - The outline gives a name plus one line; full parameters come from `capability({action:"describe"})`.
 - Skill-catalog trimming depends on the `<available_skills>` text format; if that format changes, trimming is skipped.
 - The stale-config audit refuses to run with no open session — the scoped registry view is incomplete then, and pruning against it would delete valid entries.
+- Zuiti requires the host `llm` service; each generation sends the full session context, so input tokens grow with conversation length.
+- The Zuiti prompt library is managed through the panel/API; editing `majia-zuiti.json` on disk directly is not hot-reloaded (reload the plugin).
+- Zuiti currently only does full-context text generation; there is no tool-calling route (`ztask` is deferred).
 
 ---
 

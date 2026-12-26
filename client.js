@@ -7,6 +7,10 @@ window.__ModuleLoader__.load({
     const API = '/majia/api'
     const CHANGE_EVENT = 'majia:changed'
     const OPEN_EVENT = 'majia:open'
+    const TOAST_EVENT = 'majia:toast'
+    const CONFIRM_EVENT = 'majia:confirm'
+    let clientCtx = null
+    let lastSessionId = ''
     const TIERS = ['resident', 'outline', 'hidden']
 
     const STR = {
@@ -56,6 +60,24 @@ window.__ModuleLoader__.load({
         ovCapWarn: 'capability 是调用收起能力的入口，误改说明可能导致模型不会调用收起工具',
         ovPersonaRedirect: '人格设置统一在上方「人格」框编辑',
         staleToolOv: '工具文案覆写', staleParamOv: '参数文案覆写', staleOutlineHints: '大纲摘要', staleSecOv: '提示段覆写', staleCtxOv: '上下文覆写', staleMsgOv: '消息覆写',
+        staleZuiti: '嘴替提示词',
+        zuitiLabel: '嘴替', zuitiOffHint: '当前马甲已关闭嘴替',
+        zuitiGenerate: '生成', zuitiRetry: '重试', zuitiCancel: '取消', zuitiRunning: '生成中…',
+        zuitiMore: '更多选项', zuitiModelLabel: '临时模型覆盖', zuitiModelFollow: '跟随当前模型',
+        zuitiEmptyHint: '先输入意图或有对话记录后再用', zuitiDraftFilled: '已填入草稿，请检查后发送', zuitiUndo: '撤销回原草稿',
+        zuitiConflictTitle: '草稿在生成期间被修改', zuitiConflictBody: '输入框里有新内容，怎么处理刚生成的嘴替文本？',
+        zuitiOverwrite: '覆盖草稿', zuitiDiscard: '放弃结果', zuitiCopyResult: '复制结果',
+        tabModes: '马甲配置', tabZuiti: '嘴替提示词',
+        zuitiNewPrompt: '新建提示词', zuitiPromptName: '名称', zuitiPromptText: '正文（提示词指令）',
+        zuitiSaveLib: '保存修改', zuitiLibSaved: '已保存提示词库', zuitiBuiltin: '内置', zuitiDefaultBadge: '默认',
+        zuitiSetDefault: '设为全局默认', zuitiDuplicate: '复制为新提示词', zuitiCopySuffix: '副本',
+        zuitiDeletePrompt: '删除', zuitiDeletedPrompt: '已删除提示词（引用它的马甲将回退全局默认）',
+        zuitiBuiltinHint: '内置提示词不可删除；可复制为新提示词后修改，或直接改名/编辑正文。',
+        zuitiDirtyHint: '有未保存的修改，保存后生效',
+        zuitiEnableLabel: '允许当前马甲使用嘴替', zuitiDefaultGroupLabel: '默认提示词组',
+        zuitiGlobalDefaultOption: '跟随全局默认', zuitiStalePromptHint: '引用的提示词已不存在（当前临时回退全局默认；可在「清理失效配置」中回退）',
+        zuitiHint: '嘴替结合完整会话上下文代写回复，只填入草稿不自动发送。',
+        zuitiLlmMissing: '宿主未提供 llm 生成服务，嘴替无法运行。', zuitiOpenPanel: '管理提示词库',
       },
       en: {
         mode: 'Majia', def: 'Default', defDesc: 'Full tools & deployment persona', title: 'Majia', add: 'New majia',
@@ -103,6 +125,24 @@ window.__ModuleLoader__.load({
         ovCapWarn: 'capability is the entry for withheld tools; altering its text may confuse the model',
         ovPersonaRedirect: 'Edit persona in the Persona field above',
         staleToolOv: 'tool overrides', staleParamOv: 'param overrides', staleOutlineHints: 'outline hints', staleSecOv: 'section overrides', staleCtxOv: 'context overrides', staleMsgOv: 'message overrides',
+        staleZuiti: 'zuiti prompt',
+        zuitiLabel: 'Zuiti', zuitiOffHint: 'Zuiti is disabled for this majia',
+        zuitiGenerate: 'Generate', zuitiRetry: 'Retry', zuitiCancel: 'Cancel', zuitiRunning: 'Generating…',
+        zuitiMore: 'More options', zuitiModelLabel: 'Temporary model override', zuitiModelFollow: 'Follow current model',
+        zuitiEmptyHint: 'Type an intention or start a conversation first', zuitiDraftFilled: 'Inserted into draft — review and send', zuitiUndo: 'Undo to original draft',
+        zuitiConflictTitle: 'Draft changed while generating', zuitiConflictBody: 'The composer now has new text. What to do with the generated text?',
+        zuitiOverwrite: 'Overwrite draft', zuitiDiscard: 'Discard result', zuitiCopyResult: 'Copy result',
+        tabModes: 'Majia', tabZuiti: 'Zuiti prompts',
+        zuitiNewPrompt: 'New prompt', zuitiPromptName: 'Name', zuitiPromptText: 'Prompt text (instructions)',
+        zuitiSaveLib: 'Save changes', zuitiLibSaved: 'Prompt library saved', zuitiBuiltin: 'Built-in', zuitiDefaultBadge: 'Default',
+        zuitiSetDefault: 'Set as global default', zuitiDuplicate: 'Copy as new prompt', zuitiCopySuffix: 'copy',
+        zuitiDeletePrompt: 'Delete', zuitiDeletedPrompt: 'Prompt deleted (majias using it fall back to global default)',
+        zuitiBuiltinHint: 'Built-in prompt cannot be deleted. Copy it to a new prompt or edit directly.',
+        zuitiDirtyHint: 'Unsaved changes — save to apply',
+        zuitiEnableLabel: 'Allow Zuiti for this majia', zuitiDefaultGroupLabel: 'Default prompt group',
+        zuitiGlobalDefaultOption: 'Follow global default', zuitiStalePromptHint: 'Referenced prompt no longer exists (falling back to global default; Prune resets it)',
+        zuitiHint: 'Zuiti drafts replies from full conversation context into the composer without auto-sending.',
+        zuitiLlmMissing: 'Host llm service is unavailable; Zuiti cannot run.', zuitiOpenPanel: 'Manage prompts',
       },
     }
 
@@ -191,8 +231,14 @@ window.__ModuleLoader__.load({
     function notifyChanged() {
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CHANGE_EVENT))
     }
-    function openEditorModal() {
-      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(OPEN_EVENT))
+    function openEditorModal(tab) {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: tab ? { tab } : {} }))
+    }
+    function showToast(detail) {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(TOAST_EVENT, { detail }))
+    }
+    function showConfirm(detail) {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CONFIRM_EVENT, { detail }))
     }
 
     // 浮层要 portal 到 body，会脱离主题作用域，所以显式取锚点的实际前景/背景色。
@@ -669,6 +715,7 @@ window.__ModuleLoader__.load({
               onChange: event => patch({ model: { ...mode.model, model: event.target.value } }),
               style: inputStyle(),
             })))),
+        h(ZuitiModeField, { mode, patch, t }),
         h(Field, { label: t.skills }, h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
           h('div', { style: { color: tok.dim, fontSize: 12, lineHeight: 1.5 } }, t.skillsHint),
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
@@ -1031,6 +1078,7 @@ window.__ModuleLoader__.load({
         if (item.skills?.length) parts.push(`${t.staleSkills}: ${item.skills.join(', ')}`)
         if (item.messages?.length) parts.push(`${t.staleMessages}: ${item.messages.join(', ')}`)
         if (item.model) parts.push(`${t.staleModel}: ${item.model}`)
+        if (item.zuiti) parts.push(`${t.staleZuiti}: ${item.zuiti}`)
         if (item.staleToolOverrides?.length) parts.push(`${t.staleToolOv}: ${item.staleToolOverrides.join(', ')}`)
         if (item.staleParamOverrides?.length) parts.push(`${t.staleParamOv}: ${item.staleParamOverrides.join(', ')}`)
         if (item.staleOutlineHints?.length) parts.push(`${t.staleOutlineHints}: ${item.staleOutlineHints.join(', ')}`)
@@ -1242,29 +1290,625 @@ window.__ModuleLoader__.load({
       }, output))
     }
 
-    // 宽屏独立浮层：挂在 shell.overlay，不再挤在设置弹窗里。
+    // ---- 嘴替：草稿读取、填入与冲突确认 ----
+    function getInputFor(sessionId) {
+      try {
+        const actx = clientCtx?.sessions?.scope?.(sessionId)
+        return actx ? clientCtx.conversation?.input?.for?.(actx) : null
+      } catch { return null }
+    }
+
+    function readDraft(input) {
+      try { return input?.state?.getSnapshot?.()?.draft ?? '' } catch { return '' }
+    }
+
+    function doFillDraft(input, text, prevDraft, toastText) {
+      input.setDraft(text)
+      input.focus?.()
+      const t = STR[useLang()]
+      showToast({
+        text: toastText || t.zuitiDraftFilled,
+        undoLabel: t.zuitiUndo,
+        undo: () => { input.setDraft(prevDraft); input.focus?.() },
+      })
+    }
+
+    async function copyText(text) {
+      try { await navigator.clipboard.writeText(text); return true } catch { return false }
+    }
+
+    // 嘴替结果只填草稿：草稿未被改过时直接替换并给撤销；生成期间改过才弹确认（覆盖/放弃/复制）。
+    function fillZuitiResult(sessionId, text, requestDraft) {
+      const input = getInputFor(sessionId)
+      if (!input?.setDraft) return false
+      const currentDraft = readDraft(input)
+      const t = STR[useLang()]
+      if (currentDraft === requestDraft) {
+        doFillDraft(input, text, requestDraft, t.zuitiDraftFilled)
+        return true
+      }
+      showConfirm({
+        title: t.zuitiConflictTitle,
+        body: t.zuitiConflictBody,
+        preview: text,
+        buttons: [
+          { label: t.zuitiOverwrite, primary: true, onClick: () => doFillDraft(input, text, currentDraft, t.zuitiDraftFilled) },
+          { label: t.zuitiDiscard },
+          { label: t.zuitiCopyResult, onClick: async () => { await copyText(text) } },
+        ],
+      })
+      return false
+    }
+
+    function modelDisplayLabel(info, modelOverride) {
+      const models = info?.models ?? []
+      const fmtOne = (provider, modelId) => {
+        const hit = models.find(m => m.provider === provider && m.model === modelId)
+        return hit ? `${hit.providerName || hit.provider}/${hit.name || hit.model}` : `${provider}/${modelId}`
+      }
+      if (modelOverride) {
+        const at = modelOverride.indexOf('/')
+        const p = at > 0 ? modelOverride.slice(0, at) : ''
+        const m = at > 0 ? modelOverride.slice(at + 1) : modelOverride
+        return fmtOne(p, m)
+      }
+      if (info?.model?.provider && info?.model?.model) return fmtOne(info.model.provider, info.model.model)
+      return '—'
+    }
+
+    // 输入框左侧「🗣 嘴替」胶囊 + 弹层（order 25，紧挨马甲胶囊右侧）。
+    function ZuitiChip(props) {
+      const lang = useLang()
+      const t = STR[lang]
+      const session = props.sessionId
+      const [info, setInfo] = React.useState(null)
+      const [open, setOpen] = React.useState(false)
+      const [selectedPromptId, setSelectedPromptId] = React.useState('')
+      const [modelOverride, setModelOverride] = React.useState('')
+      const [moreOpen, setMoreOpen] = React.useState(false)
+      const [gen, setGen] = React.useState({ status: 'idle', error: '' })
+      const [draftRev, setDraftRev] = React.useState(0)
+      const anchorRef = React.useRef(null)
+      const genBtnRef = React.useRef(null)
+      const cancelBtnRef = React.useRef(null)
+      const abortRef = React.useRef(null)
+      const requestRef = React.useRef(null)
+      const sessionRef = React.useRef(session)
+      sessionRef.current = session
+
+      const load = React.useCallback(() => {
+        if (!session) return Promise.resolve()
+        return api(`zuiti?session=${encodeURIComponent(session)}`)
+          .then(data => setInfo(data))
+          .catch(() => {})
+      }, [session])
+
+      React.useEffect(() => { void load() }, [load])
+      React.useEffect(() => {
+        if (session) lastSessionId = session
+        setSelectedPromptId('')
+        setModelOverride('')
+        setOpen(false)
+        setGen({ status: 'idle', error: '' })
+      }, [session])
+      React.useEffect(() => () => {
+        try { abortRef.current?.abort() } catch { /* ignore */ }
+      }, [session])
+      React.useEffect(() => {
+        const onChange = () => { void load() }
+        window.addEventListener(CHANGE_EVENT, onChange)
+        return () => window.removeEventListener(CHANGE_EVENT, onChange)
+      }, [load])
+      React.useEffect(() => {
+        setSelectedPromptId(info?.promptId || '')
+      }, [info?.promptId, info?.active, session])
+      React.useEffect(() => {
+        if (info?.enabled === false) setOpen(false)
+      }, [info?.enabled])
+      React.useEffect(() => {
+        if (!open) return undefined
+        const input = getInputFor(session)
+        const unsub = input?.state?.subscribe?.(() => setDraftRev(n => n + 1))
+        return typeof unsub === 'function' ? unsub : undefined
+      }, [open, session])
+      // 打开浮层即聚焦主按钮「生成」（生成中聚焦取消按钮）
+      React.useEffect(() => {
+        if (!open) return undefined
+        const timer = setTimeout(() => {
+          const target = gen.state === 'running' ? cancelBtnRef.current : genBtnRef.current
+          target?.focus?.()
+        }, 0)
+        return () => clearTimeout(timer)
+      }, [open])
+
+      if (!session) return null
+      const enabled = info?.enabled !== false
+      const running = gen.status === 'running'
+      const effectivePromptId = selectedPromptId || info?.promptId || ''
+      const promptList = info?.prompts ?? []
+      const currentPrompt = promptList.find(p => p.id === effectivePromptId) || promptList[0]
+      const promptName = currentPrompt?.name || info?.promptName || ''
+      const curDraft = readDraft(getInputFor(session))
+      const hasContent = Boolean(info?.hasContext) || curDraft.trim() !== ''
+      const canGenerate = enabled && Boolean(info) && info?.llmSupported !== false && hasContent && !running
+
+      const cancelGenerate = () => {
+        try { abortRef.current?.abort() } catch { /* ignore */ }
+        const rid = requestRef.current?.requestId
+        if (rid) api('zuiti-cancel', { requestId: rid }).catch(() => {})
+        setGen({ status: 'idle', error: '' })
+      }
+
+      const startGenerate = async () => {
+        if (!enabled) {
+          showToast({ text: t.zuitiOffHint })
+          return
+        }
+        const input = getInputFor(session)
+        const requestDraft = readDraft(input)
+        if (!info?.hasContext && requestDraft.trim() === '') {
+          setGen({ status: 'error', error: t.zuitiEmptyHint })
+          return
+        }
+        try { abortRef.current?.abort() } catch { /* ignore */ }
+        const controller = new AbortController()
+        abortRef.current = controller
+        const requestId = `zt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+        requestRef.current = { requestId, requestDraft, sessionId: session }
+        setGen({ status: 'running', error: '' })
+
+        let model
+        const ov = modelOverride
+        if (ov) {
+          const at = ov.indexOf('/')
+          if (at > 0) model = { provider: ov.slice(0, at), model: ov.slice(at + 1) }
+        }
+
+        try {
+          const response = await fetch(`${API}/zuiti-generate`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ session, promptId: effectivePromptId || undefined, model, draft: requestDraft, requestId }),
+            signal: controller.signal,
+          })
+          const data = await response.json().catch(() => ({}))
+          if (!response.ok || data.ok === false) {
+            const err = new Error(data.error || `HTTP ${response.status}`)
+            err.aborted = Boolean(data.aborted)
+            throw err
+          }
+          if (controller.signal.aborted || sessionRef.current !== session) return
+          setGen({ status: 'idle', error: '' })
+          setOpen(false)
+          fillZuitiResult(session, data.text || '', requestDraft)
+        } catch (error) {
+          if (controller.signal.aborted || error?.aborted || error?.name === 'AbortError') {
+            if (sessionRef.current === session) setGen({ status: 'idle', error: '' })
+            return
+          }
+          if (sessionRef.current !== session) return
+          setGen({ status: 'error', error: String(error?.message ?? error) })
+          setOpen(true)
+        }
+      }
+
+      const chipBase = {
+        display: 'inline-flex', alignItems: 'center', gap: 5, height: 28, padding: '0 10px',
+        borderRadius: 999, cursor: enabled ? 'pointer' : 'not-allowed', font: 'inherit', fontSize: 12,
+        whiteSpace: 'nowrap', flexShrink: 0, color: tok.text,
+        border: `1px solid ${running ? tok.accent : tok.border}`,
+        background: 'transparent', opacity: enabled ? 1 : .45,
+      }
+      const badgeStyle = { fontSize: 10, padding: '1px 5px', borderRadius: 4, border: `1px solid ${tok.border}`, color: tok.dim, flexShrink: 0 }
+
+      const popoverBody = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, padding: 6 } },
+        gen.status === 'error' && gen.error && h('div', {
+          style: {
+            padding: '8px 10px', borderRadius: 8, border: '1px solid #e5484d',
+            color: '#e5484d', fontSize: 12, lineHeight: 1.5, display: 'flex', flexDirection: 'column', gap: 6,
+          },
+        },
+        h('div', { style: { overflowWrap: 'anywhere' } }, `⚠ ${gen.error}`),
+        h('div', { style: { display: 'flex', gap: 8 } },
+          h('button', { type: 'button', onClick: () => startGenerate(), style: pill(true, true) }, t.zuitiRetry))),
+        running && h('div', {
+          style: {
+            padding: '6px 8px', borderRadius: 8, border: `1px solid ${tok.border}`,
+            fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+          },
+        },
+        h('span', null, t.zuitiRunning),
+        h('button', { ref: cancelBtnRef, type: 'button', onClick: cancelGenerate, style: pill(false, true) }, t.zuitiCancel)),
+        h('button', {
+          ref: genBtnRef, type: 'button',
+          disabled: !canGenerate,
+          onClick: () => startGenerate(),
+          title: !hasContent ? t.zuitiEmptyHint : (!enabled ? t.zuitiOffHint : undefined),
+          style: { ...pill(true), width: '100%', padding: '8px 12px', fontSize: 13, opacity: canGenerate ? 1 : .5 },
+        }, running ? t.zuitiRunning : t.zuitiGenerate),
+        !enabled && h('div', { style: { fontSize: 11, color: tok.dim } }, t.zuitiOffHint),
+        enabled && !hasContent && h('div', { style: { fontSize: 11, color: tok.dim } }, t.zuitiEmptyHint),
+        info?.llmSupported === false && h('div', { style: { fontSize: 11, color: '#e5484d' } }, t.zuitiLlmMissing),
+        h('div', { style: { fontSize: 11, color: tok.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+          `${promptName || '—'} · ${modelDisplayLabel(info, modelOverride)}`),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, maxHeight: '26vh', overflowY: 'auto' } },
+          promptList.map(p => {
+            const checked = (currentPrompt?.id ?? effectivePromptId) === p.id
+            return h('label', {
+              key: p.id,
+              style: {
+                display: 'flex', alignItems: 'center', gap: 7, padding: '5px 6px',
+                borderRadius: 8, cursor: 'pointer', fontSize: 12,
+                background: checked ? tok.accentBg : 'transparent',
+              },
+            },
+            h('input', {
+              type: 'radio', name: `zuiti-prompt-${session}`, checked,
+              onChange: () => setSelectedPromptId(p.id),
+            }),
+            h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.name),
+            p.builtin && h('span', { style: badgeStyle }, t.zuitiBuiltin))
+          })),
+        h('button', {
+          type: 'button', onClick: () => setMoreOpen(v => !v),
+          style: {
+            background: 'transparent', border: 'none', color: tok.dim, cursor: 'pointer',
+            font: 'inherit', fontSize: 11, textAlign: 'left', padding: '4px 6px',
+          },
+        }, `${t.zuitiMore} ${moreOpen ? '▴' : '▾'}`),
+        moreOpen && h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '0 6px 2px' } },
+          h('div', { style: { fontSize: 11, color: tok.dim } }, t.zuitiModelLabel),
+          h('select', {
+            value: modelOverride,
+            onChange: e => setModelOverride(e.target.value),
+            style: inputStyle(),
+          },
+          h('option', { value: '' }, `${t.zuitiModelFollow}（${modelDisplayLabel(info, '')}）`),
+          (info?.models ?? []).map(m => h('option', { key: `${m.provider}/${m.model}`, value: `${m.provider}/${m.model}` },
+            `${m.providerName || m.provider} / ${m.name || m.model}`)),
+          modelOverride && !(info?.models ?? []).some(m => `${m.provider}/${m.model}` === modelOverride)
+            && h('option', { value: modelOverride }, modelOverride)),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end' } },
+            h('button', {
+              type: 'button',
+              onClick: () => { setOpen(false); openEditorModal('zuiti') },
+              style: pill(false, true),
+            }, t.zuitiOpenPanel))))
+
+      return h('div', { ref: anchorRef, style: { display: 'inline-flex', alignItems: 'center' } },
+        running
+          ? h('div', { style: { ...chipBase, gap: 0, padding: 0, cursor: 'default', opacity: 1 } },
+            h('button', {
+              type: 'button', onClick: () => setOpen(v => !v),
+              title: t.zuitiLabel,
+              style: {
+                background: 'transparent', border: 'none', color: tok.text, font: 'inherit', fontSize: 12,
+                height: 26, padding: '0 4px 0 10px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4,
+              },
+            }, h('span', { style: { fontSize: 13, lineHeight: 1 } }, '🗣'), h('span', null, t.zuitiRunning)),
+            h('button', {
+              type: 'button', onClick: (e) => { e.stopPropagation(); cancelGenerate() },
+              title: t.zuitiCancel,
+              style: {
+                background: 'transparent', border: 'none', color: tok.text, font: 'inherit', fontSize: 12,
+                width: 26, height: 26, cursor: 'pointer', borderLeft: `1px solid ${tok.border}`,
+              },
+            }, '✕'))
+          : h('button', {
+            type: 'button', onClick: () => {
+              if (!enabled) { showToast({ text: t.zuitiOffHint }); return }
+              setOpen(v => !v)
+            },
+            title: enabled ? t.zuitiLabel : t.zuitiOffHint,
+            'aria-disabled': !enabled,
+            style: chipBase,
+          },
+          h('span', { style: { fontSize: 13, lineHeight: 1 } }, '🗣'),
+          h('span', null, t.zuitiLabel),
+          h('span', { style: { opacity: .55, fontSize: 10 } }, open ? '▴' : '▾')),
+        open && h(PopoverPortal, { anchorRef, onClose: () => setOpen(false) }, popoverBody))
+    }
+
+    // 马甲表单里的嘴替默认值与开关。
+    function ZuitiModeField({ mode, patch, t }) {
+      const [prompts, setPrompts] = React.useState([])
+      const [defaultPromptId, setDefaultPromptId] = React.useState('zt-classic')
+      React.useEffect(() => {
+        api('zuiti').then(res => {
+          setPrompts(res.prompts ?? [])
+          setDefaultPromptId(res.defaultPromptId || 'zt-classic')
+        }).catch(() => {})
+      }, [])
+      const z = mode.zuiti ?? {}
+      const enabled = z.enabled !== false
+      const pid = z.promptId ?? ''
+      const stale = pid !== '' && prompts.length > 0 && !prompts.some(p => p.id === pid)
+      const defPrompt = prompts.find(p => p.id === defaultPromptId)
+      return h(Field, { label: t.zuitiLabel }, h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+        h('div', { style: { color: tok.dim, fontSize: 12, lineHeight: 1.5 } }, t.zuitiHint),
+        h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' } },
+          h('input', {
+            type: 'checkbox', checked: enabled,
+            onChange: e => {
+              const next = { enabled: e.target.checked }
+              if (z.promptId !== undefined) next.promptId = z.promptId
+              patch({ zuiti: next })
+            },
+          }),
+          t.zuitiEnableLabel),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12, color: tok.dim } }, t.zuitiDefaultGroupLabel),
+          h('select', {
+            value: pid,
+            onChange: e => {
+              const next = { enabled }
+              if (e.target.value) next.promptId = e.target.value
+              patch({ zuiti: next })
+            },
+            style: { ...inputStyle(), flex: 1, minWidth: 180 },
+          },
+          h('option', { value: '' }, `${t.zuitiGlobalDefaultOption}（${defPrompt?.name || defaultPromptId}）`),
+          prompts.map(p => h('option', { key: p.id, value: p.id }, p.name)))),
+        stale && h('div', { style: { fontSize: 11, color: '#e5484d' } }, `⚠ ${t.zuitiStalePromptHint}`)))
+    }
+
+    // 嘴替提示词库管理页签：内置 zt-classic 标内置、可复制不可删；可新建/改名/编辑/删除/设全局默认。
+    function ZuitiPromptsPanel() {
+      const lang = useLang()
+      const t = STR[lang]
+      const [lib, setLib] = React.useState(null)
+      const [selectedId, setSelectedId] = React.useState('')
+      const [dirty, setDirty] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [msg, setMsg] = React.useState('')
+      const [err, setErr] = React.useState('')
+
+      const applyResult = React.useCallback((res, keepSelected) => {
+        const next = {
+          prompts: (res.prompts ?? []).map(p => ({ id: p.id, name: p.name, text: p.text, builtin: Boolean(p.builtin || p.id === 'zt-classic') })),
+          defaultPromptId: res.defaultPromptId || 'zt-classic',
+        }
+        setLib(next)
+        setSelectedId(prev => {
+          const want = keepSelected || prev
+          return next.prompts.some(p => p.id === want) ? want : (next.prompts[0]?.id || '')
+        })
+        setDirty(false)
+      }, [])
+
+      const load = React.useCallback(async () => {
+        setBusy(true)
+        setErr('')
+        try {
+          const res = await api('zuiti')
+          applyResult(res)
+        } catch (error) {
+          setErr(String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }, [applyResult])
+      React.useEffect(() => { void load() }, [load])
+
+      if (!lib) return h('div', { style: { padding: 16, color: tok.dim, fontSize: 13 } }, err || t.loading)
+
+      const sel = lib.prompts.find(p => p.id === selectedId) || lib.prompts[0]
+      const newId = () => `p-${Math.random().toString(36).slice(2, 10)}`
+
+      const mutateSel = (patchObj) => {
+        if (!sel) return
+        setLib(l => ({ ...l, prompts: l.prompts.map(p => p.id === sel.id ? { ...p, ...patchObj } : p) }))
+        setDirty(true)
+        setMsg('')
+      }
+      const addNew = () => {
+        const item = { id: newId(), name: `${t.zuitiNewPrompt}`, text: '你是用户的嘴替。结合完整上下文，以用户身份直接回复 AI。', builtin: false }
+        setLib(l => ({ ...l, prompts: [...l.prompts, item] }))
+        setSelectedId(item.id)
+        setDirty(true)
+        setMsg('')
+        setErr('')
+      }
+      const duplicate = () => {
+        if (!sel) return
+        const item = { id: newId(), name: `${sel.name} · ${t.zuitiCopySuffix}`, text: sel.text, builtin: false }
+        setLib(l => {
+          const at = l.prompts.findIndex(p => p.id === sel.id)
+          const next = [...l.prompts]
+          next.splice(at + 1, 0, item)
+          return { ...l, prompts: next }
+        })
+        setSelectedId(item.id)
+        setDirty(true)
+        setMsg('')
+        setErr('')
+      }
+      const saveLib = async (override) => {
+        setBusy(true)
+        setErr('')
+        try {
+          const target = override || lib
+          const res = await api('zuiti-save', {
+            prompts: target.prompts.map(({ id, name, text }) => ({ id, name, text })),
+            defaultPromptId: target.defaultPromptId,
+          })
+          applyResult(res, sel?.id)
+          setMsg(t.zuitiLibSaved)
+          notifyChanged()
+        } catch (error) {
+          setErr(String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+      const setDefault = async () => {
+        if (!sel) return
+        await saveLib({ ...lib, defaultPromptId: sel.id })
+      }
+      const removeSel = () => {
+        if (!sel || sel.builtin) return
+        showConfirm({
+          title: t.zuitiDeletePrompt,
+          body: sel.name,
+          buttons: [
+            { label: t.zuitiDeletePrompt, primary: true, onClick: async () => {
+              setBusy(true)
+              setErr('')
+              try {
+                const nextPrompts = lib.prompts.filter(p => p.id !== sel.id)
+                const nextDefault = lib.defaultPromptId === sel.id ? 'zt-classic' : lib.defaultPromptId
+                const res = await api('zuiti-save', {
+                  prompts: nextPrompts.map(({ id, name, text }) => ({ id, name, text })),
+                  defaultPromptId: nextDefault,
+                })
+                applyResult(res, '')
+                setMsg(t.zuitiDeletedPrompt)
+                notifyChanged()
+              } catch (error) { setErr(String(error?.message ?? error)) } finally { setBusy(false) }
+            } },
+            { label: t.zuitiDiscard },
+          ],
+        })
+      }
+
+      const badge = { fontSize: 10, padding: '1px 5px', borderRadius: 4, border: `1px solid ${tok.border}`, color: tok.dim, flexShrink: 0 }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
+        h('div', { style: { display: 'flex', flex: 1, minHeight: 0, padding: 16, gap: 16 } },
+          h('div', { style: { width: 250, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 6, overflowY: 'auto' } },
+            h('button', { type: 'button', onClick: addNew, style: { ...pill(true, true), marginBottom: 4 } }, `+ ${t.zuitiNewPrompt}`),
+            lib.prompts.map(p => h('button', {
+              key: p.id, type: 'button', onClick: () => { setSelectedId(p.id); setMsg(''); setErr('') },
+              style: {
+                textAlign: 'left', padding: '8px 10px', borderRadius: 8, cursor: 'pointer', font: 'inherit',
+                border: `1px solid ${sel?.id === p.id ? tok.accent : tok.border}`,
+                background: sel?.id === p.id ? tok.accentBg : 'transparent', color: tok.text,
+              },
+            },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              h('span', { style: { fontWeight: 500, flex: 1, minWidth: 0 } }, p.name || p.id),
+              p.builtin && h('span', { style: badge }, t.zuitiBuiltin),
+              lib.defaultPromptId === p.id && h('span', { style: badge }, t.zuitiDefaultBadge))))),
+          h('div', { style: { flex: 1, minWidth: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 } },
+            err && h('div', { style: { fontSize: 12, color: '#e5484d', lineHeight: 1.5 } }, `⚠ ${err}`),
+            msg && h('div', { style: { fontSize: 12, color: tok.accent } }, msg),
+            dirty && h('div', { style: { fontSize: 11, color: tok.dim } }, t.zuitiDirtyHint),
+            sel && h(React.Fragment, null,
+              sel.builtin && h('div', {
+                style: { padding: '8px 10px', borderRadius: 8, border: `1px solid ${tok.border}`, background: tok.bg2, fontSize: 12, color: tok.dim },
+              }, t.zuitiBuiltinHint),
+              h(Field, { label: t.zuitiPromptName }, h('input', {
+                value: sel.name, placeholder: t.zuitiPromptName,
+                onChange: e => mutateSel({ name: e.target.value }),
+                style: inputStyle(),
+              })),
+              h(Field, { label: t.zuitiPromptText }, h('textarea', {
+                rows: 14, value: sel.text, placeholder: t.zuitiPromptText,
+                onChange: e => mutateSel({ text: e.target.value }),
+                style: { ...inputStyle(), resize: 'vertical', fontFamily: 'ui-monospace, monospace', fontSize: 12 },
+              })),
+              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                h('button', { type: 'button', disabled: busy || !dirty, onClick: () => saveLib(), style: { ...pill(dirty), opacity: dirty ? 1 : .6 } }, t.zuitiSaveLib),
+                h('button', { type: 'button', disabled: busy, onClick: setDefault, style: pill(false, true) }, t.zuitiSetDefault),
+                h('button', { type: 'button', disabled: busy, onClick: duplicate, style: pill(false, true) }, t.zuitiDuplicate),
+                !sel.builtin && h('button', { type: 'button', disabled: busy, onClick: removeSel, style: pill(false, true) }, t.zuitiDeletePrompt))))))
+    }
+
+    // 宽屏独立浮层：马甲配置 / 嘴替提示词两个页签，外加非阻塞草稿撤回提示与确认框。
     function ModeModal() {
       const lang = useLang()
       const t = STR[lang]
       const [open, setOpen] = React.useState(false)
+      const [tab, setTab] = React.useState('modes')
+      const [toast, setToast] = React.useState(null)
+      const [confirm, setConfirm] = React.useState(null)
       const [theme, setTheme] = React.useState({ color: '#e6e6e6', bg: '#18181b' })
+      const timerRef = React.useRef(null)
 
       React.useEffect(() => {
-        const onOpen = () => {
+        const onOpen = (e) => {
           setTheme(readTheme(document.body))
+          setTab(e?.detail?.tab || 'modes')
           setOpen(true)
         }
-        const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+        const onToast = (e) => {
+          if (timerRef.current) clearTimeout(timerRef.current)
+          setTheme(readTheme(document.body))
+          setToast(e.detail || null)
+          timerRef.current = setTimeout(() => setToast(null), 6500)
+        }
+        const onConfirm = (e) => {
+          setTheme(readTheme(document.body))
+          setConfirm(e.detail || null)
+        }
+        const onKey = (e) => {
+          if (e.key === 'Escape') {
+            if (confirm) setConfirm(null)
+            else setOpen(false)
+          }
+        }
         window.addEventListener(OPEN_EVENT, onOpen)
+        window.addEventListener(TOAST_EVENT, onToast)
+        window.addEventListener(CONFIRM_EVENT, onConfirm)
         document.addEventListener('keydown', onKey)
         return () => {
+          if (timerRef.current) clearTimeout(timerRef.current)
           window.removeEventListener(OPEN_EVENT, onOpen)
+          window.removeEventListener(TOAST_EVENT, onToast)
+          window.removeEventListener(CONFIRM_EVENT, onConfirm)
           document.removeEventListener('keydown', onKey)
         }
-      }, [])
+      }, [confirm])
 
-      if (!open) return null
-      return h('div', {
+      const toastBar = toast && h('div', {
+        style: {
+          position: 'fixed', bottom: 20, right: 20, zIndex: 9999,
+          display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10,
+          background: theme.bg, color: theme.color, border: `1px solid ${tok.border}`,
+          boxShadow: '0 10px 30px rgba(0,0,0,.35)', fontSize: 12, maxWidth: 'min(560px, 90vw)',
+        },
+      },
+      h('span', null, toast.text),
+      typeof toast.undo === 'function' && h('button', {
+        type: 'button',
+        onClick: () => { try { toast.undo() } finally { setToast(null) } },
+        style: { ...pill(true, true), whiteSpace: 'nowrap' },
+      }, toast.undoLabel || t.zuitiUndo),
+      h('button', {
+        type: 'button', onClick: () => setToast(null),
+        style: { background: 'transparent', border: 'none', color: tok.dim, cursor: 'pointer', fontSize: 14 },
+      }, '×'))
+
+      const confirmBox = confirm && h('div', {
+        onClick: (e) => { if (e.target === e.currentTarget) setConfirm(null) },
+        style: {
+          position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(0,0,0,.55)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
+        },
+      },
+      h('div', {
+        style: {
+          width: 'min(520px, 92vw)', maxHeight: '80vh', overflowY: 'auto',
+          background: theme.bg, color: theme.color, border: `1px solid ${tok.border}`,
+          borderRadius: 12, padding: 16, display: 'flex', flexDirection: 'column', gap: 10,
+        },
+      },
+      h('div', { style: { fontWeight: 600, fontSize: 14 } }, confirm.title || ''),
+      confirm.body && h('div', { style: { fontSize: 12, color: tok.dim, lineHeight: 1.6 } }, confirm.body),
+      confirm.preview && h('pre', {
+        style: {
+          margin: 0, maxHeight: 200, overflow: 'auto', padding: 10, borderRadius: 8,
+          border: `1px solid ${tok.border}`, background: tok.bg2 || 'transparent',
+          fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+        },
+      }, confirm.preview),
+      h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' } },
+        (confirm.buttons ?? []).map((b, i) => h('button', {
+          key: i, type: 'button',
+          onClick: async () => {
+            const fn = b.onClick
+            setConfirm(null)
+            try { if (fn) await fn() } catch { /* ignore */ }
+          },
+          style: b.primary ? pill(true) : pill(false),
+        }, b.label)))))
+
+      const editorBox = open && h('div', {
         onClick: (e) => { if (e.target === e.currentTarget) setOpen(false) },
         style: {
           position: 'fixed', inset: 0, zIndex: 9998, background: 'rgba(0,0,0,.52)',
@@ -1283,11 +1927,14 @@ window.__ModuleLoader__.load({
       h('div', {
         style: {
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          padding: '12px 16px', borderBottom: `1px solid ${tok.border}`, flexShrink: 0,
+          padding: '12px 16px', borderBottom: `1px solid ${tok.border}`, flexShrink: 0, gap: 12,
         },
       },
-      h('div', { style: { fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 } },
-        h('span', null, '🎭'), h('span', null, t.title)),
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+        h('span', { style: { fontWeight: 600, fontSize: 15 } }, `🎭 ${t.title}`),
+        h('div', { style: { display: 'flex', gap: 6 } },
+          h('button', { type: 'button', onClick: () => setTab('modes'), style: pill(tab === 'modes', true) }, t.tabModes),
+          h('button', { type: 'button', onClick: () => setTab('zuiti'), style: pill(tab === 'zuiti', true) }, t.tabZuiti))),
       h('button', {
         type: 'button', onClick: () => setOpen(false),
         style: {
@@ -1295,7 +1942,10 @@ window.__ModuleLoader__.load({
           background: 'transparent', color: tok.text, cursor: 'pointer', fontSize: 16, lineHeight: 1,
         },
       }, '×')),
-      h(Panel, null)))
+      tab === 'zuiti' ? h(ZuitiPromptsPanel, null) : h(Panel, null)))
+
+      if (!open && !toast && !confirm) return null
+      return h(React.Fragment, null, toastBar, editorBox, confirmBox)
     }
 
     // 设置页里只留一个入口按钮，点开走宽屏浮层。
@@ -1313,11 +1963,15 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'conversation', 'sessions'],
       apply(ctx) {
+        clientCtx = ctx
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name: 'conversation.input.left', id: 'majia-chip', order: 20,
         }, Chip))
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left', id: 'majia-zuiti-chip', order: 25,
+        }, ZuitiChip))
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'majia-overlay',
         }, ModeModal))
