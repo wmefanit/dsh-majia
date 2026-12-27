@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { LOCALES, makeT, resolveLocale } from './i18n.js'
+import { createZuitiFeature } from './zuiti.js'
 
 export const name = 'majia'
 export const inject = ['tools', 'systemPrompt', 'webServer']
@@ -215,6 +216,16 @@ function validateModes(modes, requiredContexts = new Set()) {
       if (!hints || typeof hints !== 'object' || Array.isArray(hints)) throw new Error(`mode ${mode.id}: tools.outlineHints 必须是对象`)
       for (const [toolName, text] of Object.entries(hints)) {
         if (typeof text !== 'string') throw new Error(`tools.outlineHints.${toolName} 必须是字符串`)
+      }
+    }
+    const zuitiRule = mode.zuiti
+    if (zuitiRule !== undefined) {
+      if (!zuitiRule || typeof zuitiRule !== 'object' || Array.isArray(zuitiRule)) throw new Error(`mode ${mode.id}: zuiti 必须是对象`)
+      if (zuitiRule.enabled !== undefined && typeof zuitiRule.enabled !== 'boolean') {
+        throw new Error(`mode ${mode.id}: zuiti.enabled 必须是布尔值`)
+      }
+      if (zuitiRule.promptId !== undefined && (typeof zuitiRule.promptId !== 'string' || zuitiRule.promptId.trim() === '')) {
+        throw new Error(`mode ${mode.id}: zuiti.promptId 必须是非空字符串`)
       }
     }
   }
@@ -466,15 +477,19 @@ function auditMode(mode, inv) {
   const staleOutlineHints = complete ? uniq(Object.keys(t.outlineHints ?? {}).filter(name => !tools.has(name))) : []
   const staleSectionOverrides = complete ? uniq(Object.keys(mode.sections?.overrides ?? {}).filter(name => !sections.has(name))) : []
   const staleContextOverrides = complete ? uniq(Object.keys(mode.contexts?.overrides ?? {}).filter(name => !sections.has(name))) : []
+  const zuitiPromptId = typeof mode.zuiti?.promptId === 'string' ? mode.zuiti.promptId : ''
+  const staleZuiti = zuitiPromptId && Array.isArray(inv.zuitiPromptIds) && !inv.zuitiPromptIds.includes(zuitiPromptId) ? zuitiPromptId : ''
   const total = staleTools.length + staleSections.length + staleContexts.length
     + staleSkills.length + staleMessages.length + staleMessageOverrides.length + (staleModel ? 1 : 0)
     + staleToolOverrides.length + staleParamOverrides.length + staleOutlineHints.length
-    + staleSectionOverrides.length + staleContextOverrides.length
+    + staleSectionOverrides.length + staleContextOverrides.length + (staleZuiti ? 1 : 0)
   return {
     tools: staleTools, sections: staleSections, contexts: staleContexts,
     skills: staleSkills, messages: staleMessages, staleMessageOverrides, model: staleModel,
     staleToolOverrides, staleParamOverrides, staleOutlineHints,
-    staleSectionOverrides, staleContextOverrides, total,
+    staleSectionOverrides, staleContextOverrides,
+    zuiti: staleZuiti, zuitiFallback: typeof inv.zuitiDefaultPromptId === 'string' && inv.zuitiDefaultPromptId ? inv.zuitiDefaultPromptId : 'zt-classic',
+    total,
   }
 }
 
@@ -510,6 +525,7 @@ function pruneMode(mode, audit) {
   if (Array.isArray(mode.messages?.drop)) mode.messages.drop = mode.messages.drop.filter(name => !audit.messages.includes(name))
   if (mode.messages?.overrides) for (const name of audit.staleMessageOverrides ?? []) delete mode.messages.overrides[name]
   if (audit.model) mode.model = { provider: '', model: '' }
+  if (audit.zuiti && mode.zuiti) mode.zuiti = { ...mode.zuiti, promptId: audit.zuitiFallback || 'zt-classic' }
 }
 
 /** 技能目录：完全隐藏就整条消息删掉；白名单则只留名单里的条目。返回 null 表示丢弃。 */
@@ -1352,6 +1368,16 @@ export async function apply(ctx, config = {}) {
   SECTION_LABELS = config.sectionLabels && typeof config.sectionLabels === 'object' ? config.sectionLabels : {}
   const home = process.env.DSH_HOME ?? join(process.env.HOME ?? '/tmp', '.dsh')
   stateFile = config.stateFile || join(home, 'majia.json')
+  const zuitiFeature = createZuitiFeature({
+    ctx,
+    getStateFile: () => stateFile,
+    effectiveModeId,
+    modeOf,
+    getLocale: () => locale,
+    config,
+    findAgent: (id) => findAgent(ctx, id),
+  })
+  ctx.effect(() => () => zuitiFeature.dispose())
   ready = loadState()
   skillFreePath = config.skillFreePath !== false
   if (skillFreePath) patchSkillTools(ctx)
@@ -1669,6 +1695,7 @@ export async function apply(ctx, config = {}) {
         }
         if (req.method === 'GET' && action === 'state') {
           const inv = await inventory(ctx)
+          const invFull = { ...inv, zuitiPromptIds: zuitiFeature.promptIds(), zuitiDefaultPromptId: zuitiFeature.defaultPromptId() }
           const toolNames = (inv.tools ?? []).map(tool => tool.name)
           const sectionNames = (inv.sections ?? []).map(part => part.name)
           send(200, {
@@ -1681,7 +1708,7 @@ export async function apply(ctx, config = {}) {
             autoDrop: Object.fromEntries(state.modes.map(mode =>
               [mode.id, autoDropForMode(mode, toolNames, sectionNames)])),
             // 配置里引用了已不存在的东西，给界面标出来。
-            audit: Object.fromEntries(state.modes.map(mode => [mode.id, auditMode(mode, inv)])),
+            audit: Object.fromEntries(state.modes.map(mode => [mode.id, auditMode(mode, invFull)])),
             // 注册表里已经没有对应工具的 tool:* 提示段（插件被停用后会残留）。
             orphanSections: toolNames.length === 0 ? [] : (inv.sections ?? [])
               .map(part => part.name)
@@ -1860,11 +1887,12 @@ export async function apply(ctx, config = {}) {
           if (inv.scoped !== true) {
             throw new Error(t('ui.error.noSessionForPrune'))
           }
+          const invFull = { ...inv, zuitiPromptIds: zuitiFeature.promptIds(), zuitiDefaultPromptId: zuitiFeature.defaultPromptId() }
           const only = body.mode ? String(body.mode) : ''
           const removed = {}
           for (const mode of state.modes) {
             if (only && mode.id !== only) continue
-            const audit = auditMode(mode, inv)
+            const audit = auditMode(mode, invFull)
             if (audit.total === 0) continue
             pruneMode(mode, audit)
             removed[mode.id] = audit
@@ -1893,6 +1921,7 @@ export async function apply(ctx, config = {}) {
           send(200, { ok: true, mode: clone, modes: state.modes })
           return
         }
+        if (await zuitiFeature.handleApi({ req, action, url, session, agent: session ? findAgent(ctx, session) : undefined, send })) return
         send(404, { ok: false, error: 'unknown endpoint' })
       } catch (error) {
         send(500, { ok: false, error: String(error?.message ?? error) })
