@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { LOCALES, makeT, resolveLocale } from './i18n.js'
+import { createTemplateFeature, TEMPLATE_NAME_RE } from './templates.js'
 import { createZuitiFeature } from './zuiti.js'
 
 export const name = 'majia'
@@ -226,6 +227,20 @@ function validateModes(modes, requiredContexts = new Set()) {
       }
       if (zuitiRule.promptId !== undefined && (typeof zuitiRule.promptId !== 'string' || zuitiRule.promptId.trim() === '')) {
         throw new Error(`mode ${mode.id}: zuiti.promptId 必须是非空字符串`)
+      }
+    }
+    const tplRule = mode.templates
+    if (tplRule !== undefined) {
+      if (!tplRule || typeof tplRule !== 'object' || Array.isArray(tplRule)) throw new Error(`mode ${mode.id}: templates 必须是对象`)
+      if (tplRule.scope !== undefined && !['all', 'allow', 'off'].includes(tplRule.scope)) {
+        throw new Error(`mode ${mode.id}: templates.scope 非法：${String(tplRule.scope)}（仅支持 all/allow/off）`)
+      }
+      if (tplRule.allow !== undefined) {
+        if (!Array.isArray(tplRule.allow) || tplRule.allow.some(name => typeof name !== 'string' || name.trim() === '')) {
+          throw new Error(`mode ${mode.id}: templates.allow 必须是非空字符串数组`)
+        }
+        const badName = tplRule.allow.find(name => !TEMPLATE_NAME_RE.test(name))
+        if (badName !== undefined) throw new Error(`mode ${mode.id}: templates.allow 含非法模板名：${badName}`)
       }
     }
   }
@@ -477,17 +492,19 @@ function auditMode(mode, inv) {
   const staleOutlineHints = complete ? uniq(Object.keys(t.outlineHints ?? {}).filter(name => !tools.has(name))) : []
   const staleSectionOverrides = complete ? uniq(Object.keys(mode.sections?.overrides ?? {}).filter(name => !sections.has(name))) : []
   const staleContextOverrides = complete ? uniq(Object.keys(mode.contexts?.overrides ?? {}).filter(name => !sections.has(name))) : []
+  const knownTemplates = Array.isArray(inv.templates) ? new Set(inv.templates.map(item => typeof item === 'string' ? item : item?.name).filter(Boolean)) : null
+  const staleTemplates = knownTemplates ? uniq((mode.templates?.allow ?? []).filter(name => !knownTemplates.has(name))) : []
   const zuitiPromptId = typeof mode.zuiti?.promptId === 'string' ? mode.zuiti.promptId : ''
   const staleZuiti = zuitiPromptId && Array.isArray(inv.zuitiPromptIds) && !inv.zuitiPromptIds.includes(zuitiPromptId) ? zuitiPromptId : ''
   const total = staleTools.length + staleSections.length + staleContexts.length
     + staleSkills.length + staleMessages.length + staleMessageOverrides.length + (staleModel ? 1 : 0)
     + staleToolOverrides.length + staleParamOverrides.length + staleOutlineHints.length
-    + staleSectionOverrides.length + staleContextOverrides.length + (staleZuiti ? 1 : 0)
+    + staleSectionOverrides.length + staleContextOverrides.length + staleTemplates.length + (staleZuiti ? 1 : 0)
   return {
     tools: staleTools, sections: staleSections, contexts: staleContexts,
     skills: staleSkills, messages: staleMessages, staleMessageOverrides, model: staleModel,
     staleToolOverrides, staleParamOverrides, staleOutlineHints,
-    staleSectionOverrides, staleContextOverrides,
+    staleSectionOverrides, staleContextOverrides, templates: staleTemplates,
     zuiti: staleZuiti, zuitiFallback: typeof inv.zuitiDefaultPromptId === 'string' && inv.zuitiDefaultPromptId ? inv.zuitiDefaultPromptId : 'zt-classic',
     total,
   }
@@ -524,6 +541,7 @@ function pruneMode(mode, audit) {
   if (Array.isArray(mode.skills?.allow)) mode.skills.allow = mode.skills.allow.filter(name => !audit.skills.includes(name))
   if (Array.isArray(mode.messages?.drop)) mode.messages.drop = mode.messages.drop.filter(name => !audit.messages.includes(name))
   if (mode.messages?.overrides) for (const name of audit.staleMessageOverrides ?? []) delete mode.messages.overrides[name]
+  if (Array.isArray(mode.templates?.allow) && Array.isArray(audit.templates)) mode.templates.allow = mode.templates.allow.filter(name => !audit.templates.includes(name))
   if (audit.model) mode.model = { provider: '', model: '' }
   if (audit.zuiti && mode.zuiti) mode.zuiti = { ...mode.zuiti, promptId: audit.zuitiFallback || 'zt-classic' }
 }
@@ -1368,6 +1386,16 @@ export async function apply(ctx, config = {}) {
   SECTION_LABELS = config.sectionLabels && typeof config.sectionLabels === 'object' ? config.sectionLabels : {}
   const home = process.env.DSH_HOME ?? join(process.env.HOME ?? '/tmp', '.dsh')
   stateFile = config.stateFile || join(home, 'majia.json')
+  const templateFeature = createTemplateFeature({
+    ctx,
+    getStateFile: () => stateFile,
+    effectiveModeId,
+    modeOf,
+    getLocale: () => locale,
+    config,
+    liveAgents: () => liveAgents(ctx),
+  })
+  ctx.effect(() => () => templateFeature.dispose())
   const zuitiFeature = createZuitiFeature({
     ctx,
     getStateFile: () => stateFile,
@@ -1378,7 +1406,7 @@ export async function apply(ctx, config = {}) {
     findAgent: (id) => findAgent(ctx, id),
   })
   ctx.effect(() => () => zuitiFeature.dispose())
-  ready = loadState()
+  ready = loadState().then(() => templateFeature.syncCommands())
   skillFreePath = config.skillFreePath !== false
   if (skillFreePath) patchSkillTools(ctx)
 
@@ -1695,7 +1723,13 @@ export async function apply(ctx, config = {}) {
         }
         if (req.method === 'GET' && action === 'state') {
           const inv = await inventory(ctx)
-          const invFull = { ...inv, zuitiPromptIds: zuitiFeature.promptIds(), zuitiDefaultPromptId: zuitiFeature.defaultPromptId() }
+          const agent = session ? findAgent(ctx, session) : undefined
+          const invFull = {
+            ...inv,
+            zuitiPromptIds: zuitiFeature.promptIds(),
+            zuitiDefaultPromptId: zuitiFeature.defaultPromptId(),
+            ...(agent ? { templates: await templateFeature.namesFor(agent) } : {}),
+          }
           const toolNames = (inv.tools ?? []).map(tool => tool.name)
           const sectionNames = (inv.sections ?? []).map(part => part.name)
           send(200, {
@@ -1887,7 +1921,13 @@ export async function apply(ctx, config = {}) {
           if (inv.scoped !== true) {
             throw new Error(t('ui.error.noSessionForPrune'))
           }
-          const invFull = { ...inv, zuitiPromptIds: zuitiFeature.promptIds(), zuitiDefaultPromptId: zuitiFeature.defaultPromptId() }
+          const agent = session ? findAgent(ctx, session) : undefined
+          const invFull = {
+            ...inv,
+            zuitiPromptIds: zuitiFeature.promptIds(),
+            zuitiDefaultPromptId: zuitiFeature.defaultPromptId(),
+            ...(agent ? { templates: await templateFeature.namesFor(agent) } : {}),
+          }
           const only = body.mode ? String(body.mode) : ''
           const removed = {}
           for (const mode of state.modes) {
@@ -1921,6 +1961,7 @@ export async function apply(ctx, config = {}) {
           send(200, { ok: true, mode: clone, modes: state.modes })
           return
         }
+        if (await templateFeature.handleApi({ req, action, url, session, agent: session ? findAgent(ctx, session) : undefined, send })) return
         if (await zuitiFeature.handleApi({ req, action, url, session, agent: session ? findAgent(ctx, session) : undefined, send })) return
         send(404, { ok: false, error: 'unknown endpoint' })
       } catch (error) {

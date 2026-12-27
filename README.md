@@ -34,6 +34,7 @@ What that buys:
 - Persona override per majia; empty keeps the deployment persona.
 - Model selection per majia.
 - Skill-catalog control: send all / hide entirely (saves tokens) / allowlist.
+- Command templates: `/name args` with Pi-style expansion (`$1` / `$@` / `$ARGUMENTS` / `${1:-default}` / `${@:N}` / `${@:N:L}` / quotes); project templates override global ones.
 
 **Management**
 - Switch from the composer chip, or let the model do it with `switch_mode` (see [the two tools the plugin adds](#the-two-tools-the-plugin-adds)).
@@ -42,6 +43,7 @@ What that buys:
 - Default majia for sessions that never chose one.
 - Bulk tier buttons: all resident / core resident / all outline / all hidden.
 - Stale-config audit: every majia is checked against the live registry, with a one-click prune.
+- Templates tab: source badges (project / global / Pi), conflict status; global templates can be created, edited and deleted with immediate effect; project and Pi templates are read-only and can be copied to global.
 
 **Diagnostics**
 - `GET effective?session=` shows what a session *actually* gets, resolved through the real `tools.resolve` chain.
@@ -90,6 +92,33 @@ Non-resident tools cost nothing in the schema but still execute through the real
 The `## On-demand capabilities` prompt section is always injected. It carries the `capability` usage instructions plus one line per `outline` tool, so the model always knows withheld capabilities exist and how to reach them — even in a majia whose withheld tools are all `hidden` and the list is empty. That block costs about 70 tokens per request; the per-tool lines are what scale.
 
 `hidden` tools are never listed. The model can only call one if it already knows the name — that is the difference between the two tiers.
+
+### Command templates `/name args`
+
+Markdown templates become slash commands. Expansion happens entirely on the host — **no model call, no auto-send**: after the command runs, the expanded text is placed in the composer draft and you edit and send it yourself.
+
+Template directories (project overrides global on the same name):
+
+1. Project: `<projectRoot>/.majia/prompts/*.md` (`projectRoot` is the nearest `.git` above the session cwd);
+2. Global: `$DSH_HOME/majia-prompts/*.md`;
+3. Optional `templateDirs` entries (for example `~/.pi/agent/prompts`).
+
+```markdown
+---
+description: Code review
+argument-hint: "[focus]"
+---
+Review the current diff, focusing on: ${1:-correctness, regressions and test gaps}
+Extra requirements: ${@:2}
+```
+
+- The file name without `.md` is the command name (lowercase letters, digits, `_`, `-`, starting with a letter): `/review`, `/commit`.
+- Supports `$1`, `$2`, `$@`, `$ARGUMENTS`, `${1:-default}`, `${@:-default}`, `${@:N}`, `${@:N:L}` and shell-style quotes; argument values are not expanded again.
+- `argument-hint` is optional; without it the command still declares a default input hint ("参数" / "Arguments"), so `/name any args` always expands as arguments instead of being sent as a normal message.
+- Templates whose names collide with built-in commands are skipped and flagged as conflicts; built-ins are never shadowed.
+- Each majia picks a template scope: all / allowlist only / off; a disallowed template command returns an error, shows a non-blocking hint above the composer, and leaves the draft alone.
+- Expanded text goes through a one-shot pending queue keyed by session + command name (60s TTL, cleared on plugin reload) and never enters `CommandResult.text` or the session log; the command itself sets `recordInput: false`.
+- The composer is focused after filling; the submit flow normally clears the draft, so the text is filled directly with an undo toast — a confirmation (overwrite / discard / copy) appears only when you typed new content before the result arrived.
 
 ### The two tools the plugin adds
 
@@ -141,6 +170,11 @@ Served under `/majia/api`:
 | `POST default` | set the default majia for sessions that never chose one |
 | `POST duplicate` | clone a majia as a template |
 | `POST prune` | drop stale references |
+| `GET templates[?session=]` | template list (source, description, conflict, body) and the current majia's scope; `commandsSupported` reports whether the host provides the commands service |
+| `POST template-save` | create/edit a global template `{name, description, argumentHint, body}`, re-registered immediately |
+| `POST template-delete` | delete a global template `{name}` |
+| `POST template-take` | `{session, name}` → `{text}`: take the expanded text once (60s TTL) |
+| `POST templates-reload` | rescan template directories and re-register |
 | `GET zuiti[?session=]` | Zuiti prompt sets, global default, effective per-majia enable/prompt, current & available models, `hasContext`, `llmSupported`, `loadError` |
 | `POST zuiti-save` | Save prompt library: `{prompts?, deletePromptId?, defaultPromptId?}` (`prompts` is the full list; empty `id` auto-generates one; built-in `zt-classic` cannot be deleted) |
 | `POST zuiti-generate` | One-shot generation `{session, promptId?, model?, draft?, requestId?}` → `{ok, text, provider, model, promptId, promptName}`; returns 499 on cancel/timeout and error text on failure; never sends to the conversation |
@@ -156,6 +190,10 @@ Served under `/majia/api`:
     stateFile: ~/.dsh/majia.json
     skillFreePath: true   # false disables the path-accepting skill tool
     zuitiTimeoutMs: 180000 # timeout for one Zuiti generation (ms), default 180s
+
+    # Optional. Extra template directories (e.g. to reuse Pi prompts).
+    templateDirs:
+      - ~/.pi/agent/prompts
 
     # Optional. Label sections contributed by plugins this build does not know.
     sectionLabels:
@@ -183,6 +221,7 @@ The built-in section labels and message-kind list cover DSH's own plugins only. 
 - **Sections & persona** — registers same-named sections in the session's own prompt scope; empty text removes them, non-empty replaces the deployment persona. Disposing restores the original.
 - **Skill catalog** — `agent/pre-step` drops the whole `<available_skills>` message or trims it to an allowlist.
 - **Model** — `agent.model.select()`.
+- **Command templates** — global directories and `templateDirs` register as global commands; the project directory registers through `agent.ctx.get('commands')` as agent-scoped commands that shadow global templates of the same name (project wins). Name collisions (built-ins or other plugins) are skipped. Expanded text stays in an in-memory host queue; the client takes it after a successful `command/executed` event and fills the draft.
 - **Zuiti** — reads `agent.session.deriveMessages()` (already includes surface `system/message`), appends the chosen prompt and the current draft intent, and runs a single `ctx.llm.stream` call (concatenating `text-delta`). It passes **no `tools` and no `sessionId`**: it cannot call tools, writes nothing to the session log, and does not change the majia or model selection; the text goes back to the client to fill the draft. Timeout (`zuitiTimeoutMs`), HTTP socket close, `agent/disposed`, plugin disposal, or an explicit cancel all abort the stream.
 - **Caching** — tools 5s, sections 30s, skills 2min, models 10min; invalidated on `tools/change` and `agent/created`.
 
@@ -204,6 +243,8 @@ Please keep patches small and explain the failure mode they fix. Code style is "
 - The outline gives a name plus one line; full parameters come from `capability({action:"describe"})`.
 - Skill-catalog trimming depends on the `<available_skills>` text format; if that format changes, trimming is skipped.
 - The stale-config audit refuses to run with no open session — the scoped registry view is incomplete then, and pruning against it would delete valid entries.
+- Command templates require the host `commands` service; without it the templates tab says commands will not run and everything else keeps working.
+- Template directories are rescanned on startup, new session, save/delete or manual refresh — there is no file watcher; hit Refresh in the tab after editing files on disk.
 - Zuiti requires the host `llm` service; each generation sends the full session context, so input tokens grow with conversation length.
 - The Zuiti prompt library is managed through the panel/API; editing `majia-zuiti.json` on disk directly is not hot-reloaded (reload the plugin).
 - Zuiti currently only does full-context text generation; there is no tool-calling route (`ztask` is deferred).

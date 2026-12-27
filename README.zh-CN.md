@@ -34,6 +34,7 @@
 - 每个马甲独立人格；留空沿用部署人格。
 - 每个马甲独立模型。
 - 技能目录：全部发送 / 完全隐藏（省 token）/ 仅限白名单。
+- 命令模板：`/模板名 参数`，Pi 风格参数展开（`$1` / `$@` / `$ARGUMENTS` / `${1:-默认}` / `${@:N}` / `${@:N:L}` / 引号），项目模板覆盖全局。
 
 **管理**
 - 输入框工具栏切换，也能让模型自己调 `switch_mode`（见[插件自带的两个工具](#插件自带的两个工具)）。
@@ -42,6 +43,7 @@
 - 默认马甲：没显式选过的会话自动穿上。
 - 批量档位按钮：全部常驻 / 常用常驻 / 全部大纲 / 全部收起。
 - 失效配置审计：每个马甲对着实时注册表查，一键清理。
+- 模板管理页签：列出来源（项目 / 全局 / Pi）、冲突状态；全局模板可新建/编辑/删除并即时生效，项目与 Pi 模板只读并可复制到全局。
 
 **诊断**
 - `GET effective?session=` 给出会话**实际**拿到的工具，走真实 `tools.resolve` 链。
@@ -102,6 +104,33 @@ bash restart.sh          # 语法检查 + 重启 dsh web 并等就绪（须在�
 
 `switch_mode` 是普通工具。马甲把它收起来，只是说模型不能自己换马甲；你自己还是随时能从输入框工具栏切。
 
+#### 命令模板 `/模板名 参数`
+
+把 Markdown 模板注册成 slash 命令。展开全在宿主本地完成，**不调模型、不自动发送**：命令提交后展开文本填进输入框草稿，你改完自己按发送。
+
+模板目录（同名时项目覆盖全局）：
+
+1. 项目：`<projectRoot>/.majia/prompts/*.md`（`projectRoot` 是会话 cwd 向上最近的 `.git`）；
+2. 全局：`$DSH_HOME/majia-prompts/*.md`；
+3. 可选 `templateDirs` 配置的额外目录（例如 `~/.pi/agent/prompts`）。
+
+```markdown
+---
+description: 代码评审
+argument-hint: "[重点]"
+---
+请审查当前改动，重点看：${1:-正确性、回归风险和测试缺口}
+补充要求：${@:2}
+```
+
+- 文件名去掉 `.md` 就是命令名（小写字母、数字、`_`、`-`，字母开头）：`/review`、`/commit`。
+- 支持 `$1`、`$2`、`$@`、`$ARGUMENTS`、`${1:-默认值}`、`${@:-默认值}`、`${@:N}`、`${@:N:L}` 与 shell 式引号；参数值不二次展开。
+- `argument-hint` 可选；没写时命令仍会声明默认参数提示（「参数」/「Arguments」），所以 `/模板名 任意参数` 始终按参数展开，不会被当成普通消息发送。
+- 与内置命令重名的模板跳过并标冲突，不覆盖内置命令。
+- 每个马甲可在「命令模板」范围里选：全部 / 仅白名单 / 关闭；不允许的模板命令返回错误并在输入框上方给出非阻塞提示，不填草稿。
+- 展开结果走一次性待取队列（按会话 + 命令名排队，60 秒过期，插件重载清空），不进 `CommandResult.text` 也不进会话日志；命令本身 `recordInput: false`。
+- 填入草稿后自动聚焦；命令提交后草稿通常已清空，直接填入并给「撤销」轻提示；只有结果返回前你又输入了新内容才弹确认（覆盖 / 放弃 / 复制）。
+
 #### 调用收起的工具
 
 ```js
@@ -141,6 +170,11 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 | `POST default` | 设置默认马甲 |
 | `POST duplicate` | 复制马甲当模板 |
 | `POST prune` | 清理失效引用 |
+| `GET templates[?session=]` | 模板列表（来源、说明、冲突、正文）与当前马甲范围；`commandsSupported` 表示宿主是否提供 commands 服务 |
+| `POST template-save` | 新建/编辑全局模板 `{name, description, argumentHint, body}`，即时重注册 |
+| `POST template-delete` | 删除全局模板 `{name}` |
+| `POST template-take` | `{session, name}` → `{text}`，一次性取出展开结果（60 秒过期） |
+| `POST templates-reload` | 手动重扫模板目录并重注册 |
 | `GET zuiti[?session=]` | 嘴替提示词列表、全局默认、当前马甲生效开关与提示词、当前模型与可选模型、`hasContext`、`llmSupported`、`loadError` |
 | `POST zuiti-save` | 保存提示词库：`{prompts?, deletePromptId?, defaultPromptId?}`（`prompts` 为全量；新建项 `id` 留空自动生成；内置 `zt-classic` 不可删） |
 | `POST zuiti-generate` | 一次性生成 `{session, promptId?, model?, draft?, requestId?}` → `{ok, text, provider, model, promptId, promptName}`；取消/超时返回状态 499，其余失败返回错误文案，绝不自动发送 |
@@ -156,6 +190,10 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
     stateFile: ~/.dsh/majia.json
     skillFreePath: true   # false 关闭 skill 工具的路径支持
     zuitiTimeoutMs: 180000 # 单次嘴替生成超时（毫秒），默认 180s
+
+    # 可选：额外的模板目录（复用 Pi 模板等）
+    templateDirs:
+      - ~/.pi/agent/prompts
 
     # 可选：给本插件不认识的插件段加标签
     sectionLabels:
@@ -183,6 +221,7 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 - **提示段与人格**：在会话自己的作用域注册同名段落，空文本＝删除，有内容＝替换部署人格，dispose 即恢复。
 - **技能目录**：`agent/pre-step` 里整条丢弃或按白名单裁剪。
 - **模型**：`agent.model.select()`。
+- **命令模板**：全局目录与 `templateDirs` 注册为全局命令；项目目录通过 `agent.ctx.get('commands')` 注册为 agent 作用域命令，同名遮蔽全局模板（项目覆盖全局）。重名冲突（内置或其它插件）跳过。展开文本只进宿主内存待取队列，客户端在 `command/executed` 成功事件后取回填草稿。
 - **嘴替**：读取 `agent.session.deriveMessages()`（已含 surface 的 `system/message`）并追加所选提示词与当前草稿意图，调 `ctx.llm.stream` 做单次流式生成（拼接 `text-delta`）。**不传 `tools`、不传 `sessionId`**：不触发工具调用、不写会话日志、不改当前马甲或模型选择，结果只回传给前端填草稿。超时（`zuitiTimeoutMs`）、HTTP 连接关闭、`agent/disposed`、插件卸载或显式取消都会中止请求。
 - **缓存**：工具 5s、段落 30s、技能 2min、模型 10min；`tools/change` 与 `agent/created` 主动失效。
 
@@ -204,6 +243,8 @@ capability({ action: 'call', calls: [{ name: 'deploy_status', args: {} }], descr
 - 大纲只给名字加一句提示，完整参数靠 `capability({action:"describe"})` 查。
 - 技能目录裁剪依赖 `<available_skills>` 的文本格式，格式变了会自动跳过。
 - 没有打开的会话时审计会拒绝执行——那时作用域视图不完整，按它清理会误删正常配置。
+- 命令模板需要宿主提供 `commands` 服务；没有该服务时模板面板会提示命令不会生效，其它功能不受影响。
+- 模板只在启动、新建会话、保存/删除或手动刷新时重扫目录，没有文件监听；改磁盘上的模板文件后点面板「刷新」即可。
 - 嘴替依赖宿主 `llm` 服务；每次生成带全量会话上下文，长会话的输入 token 开销随上下文增长。
 - 嘴替提示词库通过面板/API 管理，直接手改磁盘上的 `majia-zuiti.json` 不会自动重载（需重载插件）。
 - 嘴替本轮只做全上下文文本生成，不含工具调用路线（`ztask` 另行评审）。
