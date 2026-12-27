@@ -59,8 +59,10 @@
 git clone https://github.com/wmefanit/dsh-majia.git
 cd dsh-majia
 bash install.sh web      # 链接进 profile 并注册 bundle
-bash restart.sh          # 语法检查 + 重启 dsh web 并等就绪
+bash restart.sh          # 语法检查 + 重启 dsh web 并等就绪（须在外部独立终端执行，严禁在 DSH 会话内执行）
 ```
+
+**`restart.sh` 的执行环境**：只能在 DSH 之外的独立终端（或经验证独立于 DSH 的外部服务管理器）里执行。它只会停止经 `ss -ltnp` 确认监听 `3081` 端口的 `dsh web` 进程，绝不会停其他端口实例（如 `3001`）。若调用来自任何 DSH 会话或 `dsh web` 宿主进程树（包括套 `setsid`/`nohup` 包装）、祖先链无法完整核实到 PID 1，或 `3081` 监听归属不明，脚本会在发送任何信号之前拒绝（退出码 `2`）。本地预检失败（启动器缺失或不可执行、工作目录无效、状态目录不可写、语法检查失败）在任何信号之前中止（退出码 `1`）；启动超时或启动器提前退出同样以退出码 `1` 中止且不打印假 token。`setsid`/`nohup` **不能**让子进程脱离 DSH 的托管子进程销毁。
 
 走 bundle 机制，插件自带的 `cordis.patch.yml` 会自动应用。**不要**再往 profile 的 `cordis.patch.yml` 里手插一行，否则会出现重复的插件条目。
 

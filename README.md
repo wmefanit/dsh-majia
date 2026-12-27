@@ -59,8 +59,10 @@ What that buys:
 git clone https://github.com/wmefanit/dsh-majia.git
 cd dsh-majia
 bash install.sh web      # link into the profile + register the bundle
-bash restart.sh          # syntax check, restart dsh web, wait for readiness
+bash restart.sh          # syntax check, restart dsh web, wait for readiness (run from an external terminal, NOT inside a DSH session)
 ```
+
+**Where to run `restart.sh`:** run it only from a terminal outside DSH (or an external service manager proven independent of DSH). It only ever targets the `dsh web` process confirmed by `ss -ltnp` to listen on port `3081` (other-port instances such as `3001` are never stopped). If invoked from inside any DSH session or `dsh web` process tree (including via `setsid` or `nohup` wrappers), if the process ancestry cannot be verified to reach PID 1 cleanly, or if `3081` listener ownership is ambiguous, the script refuses before sending any signal (exit code `2`). Preflight errors (missing/non-executable launcher, invalid working directory, unwritable state dir, syntax check failure) abort before any signal (exit code `1`), and startup timeout or early launcher exit aborts with exit code `1` without printing a fake token. `setsid`/`nohup` do **not** detach a child from DSH's subprocess teardown.
 
 `install.sh` uses the bundle mechanism: the plugin's own `cordis.patch.yml` is applied automatically. Do **not** also add a line to the profile's `cordis.patch.yml` — you would get a duplicate plugin entry.
 
