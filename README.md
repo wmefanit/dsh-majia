@@ -204,6 +204,12 @@ Served under `/majia/api`:
       - kind: my-plugin-context
         source: dsh-my-plugin
         desc: My plugin context
+
+    # Optional. Repair retries for tool call arguments that are not valid JSON (global, no majia needed).
+    toolJsonRepair:
+      enabled: true       # false disables it
+      maxRetries: 2       # repair retries; stop the turn when exhausted instead of blind retries
+      delayMs: 100        # short delay before each repair retry (ms)
 ```
 
 State lives in `$DSH_HOME/majia.json` (older installs are read from `mode-panel.json` automatically). `locale` drives both the UI and the model-facing text.
@@ -213,6 +219,8 @@ A majia may carry `zuiti: { enabled: true, promptId: 'zt-classic' }` (`enabled` 
 The Zuiti prompt library lives in `$DSH_HOME/majia-zuiti.json` (or under `dirname(stateFile)` when `config.stateFile` is overridden), separate from majia state, and is written atomically via a temp file + rename. If the file is corrupt, Zuiti falls back to the built-in prompt and reports `loadError` in `GET zuiti`; the next save repairs the file.
 
 The built-in section labels and message-kind list cover DSH's own plugins only. Third-party plugins are labelled generically (`Built-in tool (name)` / `System / plugin`) until you add them above — that keeps the plugin free of assumptions about which extras you run.
+
+`toolJsonRepair`: when a model tool call's arguments are not valid JSON (`INVALID_TOOL_ARGUMENTS`), the plugin intercepts `agent/request-error` at the outermost layer (before `dsh-llm-retry`), feeds the tool name, JSON error and a snippet around the error position back to the model through runtime-context, and retries (default 2, short delay). The correction is cleared on a successful `assistant/message`, the next `agent/pre-step`, exhaustion, or agent disposal, so it never lingers in the durable conversation. On exhaustion the turn ends immediately instead of falling through to `dsh-llm-retry`'s blind retries. If a provider's `retryableCodes` in the global `cordis.patch.yml` still lists `INVALID_TOOL_ARGUMENTS`, removing it is recommended (while the plugin is enabled that code never reaches `dsh-llm-retry`; removing it avoids blind retries when the plugin is disabled).
 
 ## How it works
 

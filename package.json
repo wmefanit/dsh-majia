@@ -24,6 +24,7 @@
   },
   "files": [
     "index.js",
+    "tool-json-repair.js",
     "client.js",
     "templates.js",
     "zuiti.js",

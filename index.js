@@ -11,6 +11,7 @@ import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { LOCALES, makeT, resolveLocale } from './i18n.js'
 import { createTemplateFeature, TEMPLATE_NAME_RE } from './templates.js'
+import { createToolJsonRepair } from './tool-json-repair.js'
 import { createZuitiFeature } from './zuiti.js'
 
 export const name = 'majia'
@@ -1409,6 +1410,10 @@ export async function apply(ctx, config = {}) {
   ready = loadState().then(() => templateFeature.syncCommands())
   skillFreePath = config.skillFreePath !== false
   if (skillFreePath) patchSkillTools(ctx)
+
+  // tool call arguments JSON 解析失败后的纠偏重试：全局生效，不依赖马甲。
+  const toolJsonRepair = createToolJsonRepair(ctx, config)
+  ctx.effect(() => () => toolJsonRepair.dispose())
 
   // 工具准入：只留常驻。
   const installed = installResolveFilter(ctx)
