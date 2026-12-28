@@ -1117,3 +1117,86 @@ test('auditMode/pruneMode flag stale message overrides but never prune custom no
   assert.deepEqual(mode.messages.drop, [])
   assert.equal(auditMode(mode, inv).total, 0)
 })
+
+test('diagnostic assembly passes agent and session so agent-dependent contexts render text', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'majia-diag-assemble-'))
+  const stateFile = join(dir, 'majia.json')
+  writeFileSync(stateFile, JSON.stringify({
+    default: 'm1',
+    active: {},
+    modes: [{ id: 'm1', tools: { default: 'hidden', only: ['bash'] }, messages: { drop: [] }, skills: { catalog: 'off', allow: [] } }],
+  }))
+  try {
+    const dispatcher = makeDispatcher()
+    const defs = [{ name: 'bash', description: 'bash', parameters: {} }]
+    const tools = {
+      definitions: () => defs,
+      getAll: () => defs,
+      register: () => () => {},
+      async resolve() { return { dispose() {}, view: () => new Map(defs.map(d => [d.name, d])) } },
+    }
+    const seen = []
+    const agent = {
+      id: 'diag-session',
+      session: { header: { id: 'diag-session', origin: 'user' } },
+      ctx: { on: dispatcher.on, systemPrompt: { section: () => () => {}, context: () => () => {} } },
+    }
+    let webHandler = null
+    const ctx = {
+      on: dispatcher.on,
+      effect: (fn) => { const stop = fn(); return typeof stop === 'function' ? stop : () => {} },
+      get: (name) => name === 'agents' ? { list: () => [agent] } : undefined,
+      tools,
+      systemPrompt: {
+        getSectionOrder: () => 50,
+        section: () => () => {},
+        context: () => () => {},
+        async assemble(context) {
+          seen.push(context)
+          // 与宿主 sandbox-policy 等上下文一致：没有 agent/session 时返回空串。
+          const sandbox = context?.agent?.session ? 'Current DSH file policy: danger-full-access.' : ''
+          const base = { sections: [], contexts: [{ name: 'sandbox:policy', text: sandbox }], tools: [] }
+          return dispatcher.waterfall('system-prompt/assemble', base, context, async () => base)
+        },
+      },
+      webServer: { register(route) { webHandler = route.handler; return () => {} } },
+      logger: { info() {}, warn() {}, error() {} },
+    }
+    await apply(ctx, { stateFile, skillFreePath: false })
+    await dispatcher.emit('agent/created', { agent })
+
+    const call = async (url) => {
+      let status = 0
+      let body = ''
+      await webHandler(
+        { method: 'GET', url, headers: { host: '127.0.0.1' } },
+        { writeHead(s) { status = s }, end(b) { body = b } },
+      )
+      return { status, data: JSON.parse(body) }
+    }
+
+    const st = await call('/majia/api/state')
+    assert.equal(st.status, 200)
+    const sec = st.data.sections.find(s => s.name === 'sandbox:policy')
+    assert.ok(sec, 'sandbox:policy is listed')
+    assert.equal(sec.text, 'Current DSH file policy: danger-full-access.')
+    assert.ok(sec.chars > 0)
+
+    const eff = await call('/majia/api/effective?session=diag-session')
+    assert.equal(eff.status, 200)
+    const effCtx = eff.data.contexts.find(c => c.name === 'sandbox:policy')
+    assert.ok(effCtx, 'sandbox:policy is reported by effective')
+    assert.ok(effCtx.chars > 0)
+    assert.equal(effCtx.preview, 'Current DSH file policy: danger-full-access.'.slice(0, 40))
+
+    const withAgent = seen.filter(c => c && c.agent)
+    assert.ok(withAgent.length >= 2, 'both state and effective assembled with agent')
+    for (const c of withAgent) {
+      assert.equal(c.agent, agent)
+      assert.equal(c.session, agent.session)
+      assert.equal(c.scope, agent)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
