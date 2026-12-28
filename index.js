@@ -696,16 +696,6 @@ const CORE_MESSAGE_KINDS = [
 /** 生效的消息种类：核心默认 + config.messageKinds 扩展（第三方插件的 kind 由用户自己加）。 */
 let MESSAGE_KINDS = CORE_MESSAGE_KINDS
 
-/**
- * 诊断组装的上下文：宿主真实组装会带 agent/session（assembleContextFor），
- * 沙箱策略、审批策略、工作目录等上下文靠 context.agent/session 才出文案；
- * 只传 scope 会渲染成空串（面板显示 0 字）。
- */
-function diagnosticAssemblyContext(agent) {
-  if (!agent) return {}
-  return { agent, session: agent.session, scope: agent }
-}
-
 /** 用户自定义的段标签（config.sectionLabels），优先于内置规则。 */
 let SECTION_LABELS = {}
 
@@ -776,7 +766,7 @@ async function listSections(ctx) {
   }
   for (const agent of scopes) {
     try {
-      const assembly = await ctx.systemPrompt.assemble(diagnosticAssemblyContext(agent))
+      const assembly = await ctx.systemPrompt.assemble(agent ? { scope: agent } : {})
       collect('section', assembly.sections)
       collect('context', assembly.contexts)
     } catch { /* 单个会话组装失败不影响其余 */ }
@@ -1787,12 +1777,12 @@ export async function apply(ctx, config = {}) {
           } else if (typeof ctx.tools?.getAll === 'function') {
             tools = (ctx.tools.getAll(agent) ?? []).map(def => def.name).sort()
           }
-          // 提示段、上下文与实际发给模型的 ToolSchema 一并给出；诊断组装也要带 agent/session。
+          // 提示段、上下文与实际发给模型的 ToolSchema 一并给出；每次传新对象 { scope: agent }。
           let sections = []
           let contexts = []
           let toolSchemas = []
           try {
-            const assembly = await ctx.systemPrompt.assemble(diagnosticAssemblyContext(agent))
+            const assembly = await ctx.systemPrompt.assemble({ scope: agent })
             sections = (assembly.sections ?? []).map(part => ({
               name: part.name,
               chars: (part.text ?? '').length,
